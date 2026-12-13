@@ -157,6 +157,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var loadedProjectCorrupt: Boolean = false
     private var mcpServerCreated: Boolean = false
     private var gizmoDragUndoCaptured = false
+    private var gizmoDragStartTransform: Transform? = null
+    private var gizmoAccumDelta: Float = 0f
     private var sculptStrokeUndoCaptured = false
     private var lastSculptLocalHit: Vec3? = null
     private var previousNonWireframeShading: ShadingMode = ShadingMode.PBR
@@ -262,7 +264,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (emitter.isPlaying) {
             vfxManager.pause(emitterId)
         } else {
-            vfxManager.play(emitterId)
+            vfxManager.resume(emitterId)
         }
         publishVfxState()
         syncVfxEmittersToScene(undoLabel = null)
@@ -652,6 +654,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         sculptStrokeUndoCaptured = false
         _uiState.update { state ->
             state.copy(
+                selectedNodeId = null,
                 postProcessSelected = true,
                 activeTab = InspectorTab.POST_FX,
                 inspectorExpanded = true
@@ -1165,19 +1168,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (target.locked || state.gizmoTool == GizmoTool.SELECT) return
 
         val shouldPushUndo = !gizmoDragUndoCaptured
+        if (shouldPushUndo) {
+            gizmoDragStartTransform = target.transform.deepCopy()
+            gizmoAccumDelta = 0f
+        }
         gizmoDragUndoCaptured = true
 
         val current = target.transform
+        val base = gizmoDragStartTransform ?: current
         val nextTransform = when (state.gizmoTool) {
             GizmoTool.MOVE -> {
                 val step = delta.coerceIn(-0.4f, 0.4f)
-                val offset = axisVector(axis) * step
-                current.copy(position = current.position + offset)
+                gizmoAccumDelta += step
+                val gridStep = state.gridStep.coerceAtLeast(0.05f)
+                val effective = if (state.snapToGrid) {
+                    kotlin.math.round(gizmoAccumDelta / gridStep) * gridStep
+                } else {
+                    gizmoAccumDelta
+                }
+                val offset = axisVector(axis) * effective
+                base.copy(position = base.position + offset)
             }
             GizmoTool.ROTATE -> {
                 val angleDelta = delta.coerceIn(-12f, 12f)
-                val rotOffset = axisVector(axis) * angleDelta
-                current.copy(rotationDeg = current.rotationDeg + rotOffset)
+                gizmoAccumDelta += angleDelta
+                val snapDeg = state.angleSnapDeg.coerceAtLeast(1f)
+                val effective = if (state.snapToGrid) {
+                    kotlin.math.round(gizmoAccumDelta / snapDeg) * snapDeg
+                } else {
+                    gizmoAccumDelta
+                }
+                val rotOffset = axisVector(axis) * effective
+                base.copy(rotationDeg = base.rotationDeg + rotOffset)
             }
             GizmoTool.SCALE -> {
                 val factor = (1f + delta * 0.25f).coerceIn(0.85f, 1.15f)
@@ -1206,6 +1228,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun commitGizmoDrag() {
         gizmoDragUndoCaptured = false
+        gizmoDragStartTransform = null
+        gizmoAccumDelta = 0f
     }
 
 
@@ -1576,12 +1600,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val workingCopy = currentScene.deepCopy()
             val workingBones = workingCopy.nodes.filter { it.type == NodeType.BONE }
             val targetIds = targetMeshes.map { it.id }.toSet()
-            for (meshNode in workingCopy.nodes) {
+            val boundNodes = workingCopy.nodes.map { meshNode ->
                 if (meshNode.id in targetIds && meshNode.mesh != null) {
                     RiggingEngine.autoBindWeights(meshNode, workingBones, workingCopy)
+                } else {
+                    meshNode
                 }
             }
-            workingCopy
+            workingCopy.copy(nodes = boundNodes)
         }
     }
 
@@ -1596,7 +1622,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 InteractionMode.POSE -> InspectorTab.RIG
                 else -> state.activeTab
             }
-            val autoSelectId = if (mode == InteractionMode.SCULPT && state.selectedNodeId == null) {
+            val selectedIsMesh = state.selectedNodeId?.let { id ->
+                val node = state.scene.findNode(id)
+                node != null && node.type == NodeType.MESH && node.mesh != null
+            } ?: false
+            val autoSelectId = if (mode == InteractionMode.SCULPT && !selectedIsMesh) {
                 state.scene.nodes.firstOrNull { it.visible && it.type == NodeType.MESH && it.mesh != null }?.id
             } else state.selectedNodeId
             state.copy(

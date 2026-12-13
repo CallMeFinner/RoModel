@@ -5,51 +5,45 @@ import java.util.UUID
 import kotlin.math.*
 import kotlin.random.Random
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Data model
-// ─────────────────────────────────────────────────────────────────────────────
 
 enum class VfxEmitterShape { POINT, SPHERE, BOX, CONE, RING }
 enum class VfxBlendMode   { ADDITIVE, ALPHA, MULTIPLY }
 enum class VfxSimSpace    { LOCAL, WORLD }
 
-/**
- * Template that describes a particle system (VFX effect).
- * All fields are plain Kotlin data so they can be serialised / edited in a UI panel.
- */
+
 data class VfxTemplate(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "NewVfx",
 
-    // Emission
+
     val emitRatePerSec: Float = 20f,
-    val burstCount: Int = 0,            // extra particles fired once on Play
+    val burstCount: Int = 0,
     val emitterShape: VfxEmitterShape = VfxEmitterShape.POINT,
     val emitterRadius: Float = 0.5f,
     val emitterHalfExtents: Vec3 = Vec3(0.5f, 0.5f, 0.5f),
     val emitterConeAngleDeg: Float = 30f,
 
-    // Lifetime
+
     val lifetimeSecMin: Float = 1.0f,
     val lifetimeSecMax: Float = 2.0f,
 
-    // Initial velocity
+
     val speedMin: Float = 1.0f,
     val speedMax: Float = 3.0f,
 
-    // Forces
+
     val gravity: Vec3 = Vec3(0f, -9.81f, 0f),
     val turbulenceStrength: Float = 0f,
     val turbulenceFrequency: Float = 1f,
 
-    // Appearance over lifetime (start → end)
-    val colorStart: FloatArray = floatArrayOf(1f, 0.6f, 0.1f, 1f), // RGBA
+
+    val colorStart: FloatArray = floatArrayOf(1f, 0.6f, 0.1f, 1f),
     val colorEnd  : FloatArray = floatArrayOf(1f, 0.1f, 0.0f, 0f),
     val sizeStart : Float = 0.08f,
     val sizeEnd   : Float = 0.0f,
     val rotationSpeedDeg: Float = 0f,
 
-    // Render
+
     val blendMode: VfxBlendMode = VfxBlendMode.ADDITIVE,
     val simSpace : VfxSimSpace  = VfxSimSpace.WORLD,
     val maxParticles: Int = 500,
@@ -61,22 +55,19 @@ data class VfxTemplate(
     )
 }
 
-/** Runtime state of one particle. */
+
 data class Particle(
     var position: Vec3,
     var velocity: Vec3,
     var lifetimeSec: Float,
     var ageSec: Float = 0f,
     var rotationDeg: Float = 0f,
-    // interpolated per-frame outputs
+
     var r: Float = 1f, var g: Float = 1f, var b: Float = 1f, var a: Float = 1f,
     var size: Float = 0.08f
 )
 
-/**
- * Runtime instance of a VFX emitter.
- * Call [update] every frame and read [particles] for rendering.
- */
+
 class VfxEmitter(
     val template: VfxTemplate,
     var worldPosition: Vec3 = Vec3.ZERO
@@ -94,20 +85,26 @@ class VfxEmitter(
     fun play()  { isPlaying = true; time = 0f; _particles.clear(); spawnBurst() }
     fun stop()  { isPlaying = false }
     fun pause() { isPlaying = false }
+    fun resume() {
+        isPlaying = true
+        if (_particles.isEmpty() && time == 0f) {
+            spawnBurst()
+        }
+    }
 
-    /** Advance simulation by [dtSec] seconds. Call on the main/render thread. */
+
     fun update(dtSec: Float) {
         if (!isPlaying) return
         time += dtSec
 
-        // Emit new particles
+
         emitAccumulator += template.emitRatePerSec * dtSec
         while (emitAccumulator >= 1f && _particles.size < template.maxParticles) {
             _particles.add(spawnParticle())
             emitAccumulator -= 1f
         }
 
-        // Simulate existing particles
+
         val iter = _particles.iterator()
         while (iter.hasNext()) {
             val p = iter.next()
@@ -116,7 +113,7 @@ class VfxEmitter(
 
             val t = (p.ageSec / p.lifetimeSec).coerceIn(0f, 1f)
 
-            // Forces
+
             p.velocity = p.velocity + template.gravity * dtSec
             if (template.turbulenceStrength > 0f) {
                 val freq = template.turbulenceFrequency
@@ -128,7 +125,7 @@ class VfxEmitter(
             p.position = p.position + p.velocity * dtSec
             p.rotationDeg += template.rotationSpeedDeg * dtSec
 
-            // Colour & size interpolation
+
             val cs = template.colorStart; val ce = template.colorEnd
             p.r = cs[0] + (ce[0] - cs[0]) * t
             p.g = cs[1] + (ce[1] - cs[1]) * t
@@ -138,7 +135,6 @@ class VfxEmitter(
         }
     }
 
-    // ─── Helpers ────────────────────────────────────────────────────────────
 
     private fun spawnBurst() {
         repeat(template.burstCount) {
@@ -213,17 +209,7 @@ class VfxEmitter(
     private fun cbrt(x: Double) = if (x >= 0) x.pow(1.0 / 3.0) else -(-x).pow(1.0 / 3.0)
 }
 
-/**
- * Scene-level manager: holds all emitter instances and drives their simulation.
- *
- * Usage in your ViewModel / Activity:
- *   val vfx = VfxManager()
- *   val emitterId = vfx.createEmitter(myTemplate, worldPos)
- *   vfx.play(emitterId)
- *   // each frame:
- *   vfx.update(deltaTime)
- *   val particles = vfx.getParticles(emitterId)
- */
+
 class VfxManager {
     private val emitters = LinkedHashMap<String, VfxEmitter>()
 
@@ -238,10 +224,11 @@ class VfxManager {
     fun play(id: String)  = emitters[id]?.play()
     fun stop(id: String)  = emitters[id]?.stop()
     fun pause(id: String) = emitters[id]?.pause()
+    fun resume(id: String) = emitters[id]?.resume()
 
     fun setPosition(id: String, pos: Vec3) { emitters[id]?.worldPosition = pos }
 
-    /** Advance all playing emitters. Call once per frame with the frame delta-time. */
+
     fun update(dtSec: Float) { for ((_, e) in emitters) e.update(dtSec) }
 
     fun getParticles(id: String): List<Particle> = emitters[id]?.particles ?: emptyList()
@@ -252,9 +239,7 @@ class VfxManager {
     fun clear() { emitters.clear() }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Built-in preset templates — call VfxPresets.fire(), .smoke(), etc.
-// ─────────────────────────────────────────────────────────────────────────────
+
 object VfxPresets {
     fun fire() = VfxTemplate(
         name = "Fire",

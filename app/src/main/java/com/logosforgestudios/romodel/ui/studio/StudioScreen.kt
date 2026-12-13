@@ -384,6 +384,7 @@ fun StudioScreen(
                                 VfxViewportOverlay(
                                     viewModel = viewModel,
                                     renderer = renderer,
+                                    anyPlaying = state.vfxEmitters.any { it.isPlaying },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -704,11 +705,13 @@ fun StudioScreen(
 private fun VfxViewportOverlay(
     viewModel: StudioViewModel,
     renderer: ViewportRenderer,
+    anyPlaying: Boolean,
     modifier: Modifier = Modifier
 ) {
     var frameTick by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(viewModel) {
+    LaunchedEffect(viewModel, anyPlaying) {
+        if (!anyPlaying) return@LaunchedEffect
         var lastNanos = 0L
         while (isActive) {
             withFrameNanos { nowNanos ->
