@@ -1,5 +1,7 @@
 package com.logosforgestudios.romodel.ui.studio
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Exposure
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.Grid4x4
 import androidx.compose.material.icons.rounded.GridOff
@@ -121,6 +124,14 @@ fun StudioScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var showHierarchy by remember { mutableStateOf(true) }
     var showJoystick by remember { mutableStateOf(true) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importModelFromUri(uri)
+        }
+    }
 
     LaunchedEffect(settings) {
         viewModel.applySettings(settings)
@@ -235,6 +246,7 @@ fun StudioScreen(
                 onRedo = { viewModel.redo() },
                 onSelectShading = { viewModel.setShadingMode(it) },
                 onOpenAddDialog = { showAddDialog = true },
+                onImportModel = { importLauncher.launch(arrayOf("*/*")) },
                 onOpenExportDialog = { showExportDialog = true },
                 onSave = { viewModel.saveProject() },
                 onToggleGrid = { viewModel.toggleGrid() },
@@ -634,6 +646,7 @@ private fun StudioTopBar(
     onRedo: () -> Unit,
     onSelectShading: (ShadingMode) -> Unit,
     onOpenAddDialog: () -> Unit,
+    onImportModel: () -> Unit,
     onOpenExportDialog: () -> Unit,
     onSave: () -> Unit,
     onToggleGrid: () -> Unit,
@@ -724,13 +737,21 @@ private fun StudioTopBar(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
 
-                // All-Icon Primary Actions: Add, Export, Save
+                // All-Icon Primary Actions: Add, Import, Export, Save
                 StudioTooltipIconButton(
                     icon = Icons.Rounded.Add,
                     label = "Add Object",
                     active = true,
                     iconSizeDp = 20,
                     onClick = onOpenAddDialog,
+                    onShowTooltip = onShowTooltip
+                )
+                StudioTooltipIconButton(
+                    icon = Icons.Rounded.FileUpload,
+                    label = "Import 3D Model (.obj, .stl, .glb, .rbxm)",
+                    tintOverride = MaterialTheme.colorScheme.primary,
+                    iconSizeDp = 19,
+                    onClick = onImportModel,
                     onShowTooltip = onShowTooltip
                 )
                 StudioTooltipIconButton(

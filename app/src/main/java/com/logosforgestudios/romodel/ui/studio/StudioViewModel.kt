@@ -6,10 +6,13 @@ import com.logosforgestudios.romodel.engine.vfx.VfxPresets
 import com.logosforgestudios.romodel.engine.vfx.VfxTemplate
 import android.app.Application
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.logosforgestudios.romodel.engine.anim.AnimationEngine
+import com.logosforgestudios.romodel.engine.io.CrashLogger
 import com.logosforgestudios.romodel.engine.io.ModelExchange
+import com.logosforgestudios.romodel.engine.io.ModelImporter
 import com.logosforgestudios.romodel.engine.io.ProjectStorage
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.mesh.Axis
@@ -1519,8 +1522,65 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // -------------------------------------------------------------------------
-    // 3D Export & Viewport PNG Render
+    // 3D Import, Export & Viewport PNG Render
     // -------------------------------------------------------------------------
+
+    fun importModelFromUri(uri: Uri) {
+        setStatus("Importing 3D model...")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    ModelImporter.importFromUri(getApplication(), uri)
+                }
+            }
+
+            result.onSuccess { imported ->
+                if (imported.isEmpty()) {
+                    setStatus("No valid meshes found in file")
+                    return@onSuccess
+                }
+
+                val addedNodes = ArrayList<SceneNode>(imported.size)
+                var tempScene = _uiState.value.scene
+
+                for (item in imported) {
+                    val uniqueName = generateUniqueName(tempScene, item.name.ifBlank { "ImportedMesh" })
+                    val node = SceneNode(
+                        id = UUID.randomUUID().toString(),
+                        name = uniqueName,
+                        type = NodeType.MESH,
+                        transform = Transform(
+                            position = item.position,
+                            scale = sanitizeScale(item.scale)
+                        ),
+                        mesh = item.mesh,
+                        material = MaterialData(
+                            name = "${uniqueName}_Mat",
+                            baseColor = item.baseColor.copyOf(),
+                            opacity = item.opacity,
+                            doubleSided = item.doubleSided
+                        )
+                    )
+                    addedNodes.add(node)
+                    tempScene = tempScene.copy(nodes = tempScene.nodes + node)
+                }
+
+                val focusNode = addedNodes.first()
+                mutateScene(
+                    undoLabel = "Import ${focusNode.name}",
+                    newSelectedId = focusNode.id,
+                    updateSelection = true,
+                    status = "Imported ${addedNodes.size} mesh(es)"
+                ) { current ->
+                    current.copy(nodes = current.nodes + addedNodes)
+                }
+                CrashLogger.log("Imported ${addedNodes.size} mesh(es) from URI")
+            }.onFailure { err ->
+                CrashLogger.recordError(getApplication(), "3D Model Import Failed", err)
+                setStatus("Import failed: ${err.message ?: "unsupported file"}")
+            }
+        }
+    }
 
     fun exportScene(format: String): File? {
         val normalized = format.trim().uppercase(Locale.US)
