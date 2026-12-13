@@ -123,7 +123,6 @@ fun FilamentViewportHost(
     showGrid: Boolean,
     renderer: ViewportRenderer,
     settings: StudioSettings,
-    onTouchEvent: (MotionEvent) -> Boolean,
     onFpsUpdate: (Int) -> Unit,
     onFilamentUnavailable: () -> Unit,
     modifier: Modifier = Modifier
@@ -138,7 +137,6 @@ fun FilamentViewportHost(
     val currentGizmoTool by rememberUpdatedState(gizmoTool)
     val currentShowGrid by rememberUpdatedState(showGrid)
     val currentSettings by rememberUpdatedState(settings)
-    val currentOnTouchEvent by rememberUpdatedState(onTouchEvent)
     val currentOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
     val currentOnFilamentUnavailable by rememberUpdatedState(onFilamentUnavailable)
 
@@ -172,11 +170,7 @@ fun FilamentViewportHost(
     }
 
     val surfaceView = remember(context) {
-        SurfaceView(context).apply {
-            setOnTouchListener { _, event ->
-                currentOnTouchEvent(event)
-            }
-        }
+        SurfaceView(context)
     }
 
     DisposableEffect(lifecycleOwner, surfaceView, session) {
@@ -324,16 +318,22 @@ fun FilamentViewportHost(
                     hasLastCamSnapshot = true
                     lastCamHash = camHash
                     val aspect = surfaceWidth.toDouble() / max(surfaceHeight, 1).toDouble()
+                    val safeEye = if (eye.x.isFinite() && eye.y.isFinite() && eye.z.isFinite()) eye else Vec3(5f, 4f, 6f)
+                    val safeTarget = if (target.x.isFinite() && target.y.isFinite() && target.z.isFinite()) target else Vec3.ZERO
+                    val finalEye = if ((safeEye - safeTarget).lengthSquared() < 1e-6f) safeTarget + Vec3(0f, 1f, 5f) else safeEye
                     session.filamentCamera.lookAt(
-                        eye.x.toDouble(), eye.y.toDouble(), eye.z.toDouble(),
-                        target.x.toDouble(), target.y.toDouble(), target.z.toDouble(),
+                        finalEye.x.toDouble(), finalEye.y.toDouble(), finalEye.z.toDouble(),
+                        safeTarget.x.toDouble(), safeTarget.y.toDouble(), safeTarget.z.toDouble(),
                         0.0, 1.0, 0.0
                     )
+                    val safeFov = if (cam.fovDeg.isFinite()) cam.fovDeg.coerceIn(10f, 120f).toDouble() else 52.0
+                    val safeNear = if (cam.nearPlane.isFinite() && cam.nearPlane > 0.001f) cam.nearPlane.toDouble() else 0.08
+                    val safeFar = if (cam.farPlane.isFinite() && cam.farPlane > safeNear + 1.0) cam.farPlane.toDouble() else 500.0
                     session.filamentCamera.setProjection(
-                        cam.fovDeg.toDouble(),
+                        safeFov,
                         if (aspect.isFinite() && aspect > 0.05) aspect else 1.0,
-                        cam.nearPlane.toDouble(),
-                        cam.farPlane.toDouble(),
+                        safeNear,
+                        safeFar,
                         Camera.Fov.VERTICAL
                     )
                 }

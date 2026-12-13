@@ -1,14 +1,10 @@
 package com.logosforgestudios.romodel.engine.render
 
-import android.annotation.SuppressLint
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,17 +12,290 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import android.view.ViewConfiguration
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
+import kotlin.math.abs
 import kotlin.math.hypot
 
+data class ViewportPointerSample(
+    val id: Long,
+    val x: Float,
+    val y: Float,
+    val pressed: Boolean,
+    val changedToDown: Boolean,
+    val isConsumed: Boolean
+)
 
-@SuppressLint("ClickableViewAccessibility")
+interface ViewportPointerActions {
+    fun pickMeshHit(nodeId: String, x: Float, y: Float): Vec3?
+    fun pickGizmoAxisAt(x: Float, y: Float): Int
+    fun setActiveGizmoAxis(axis: Int)
+    fun computeAxisDragDelta(axis: Int, dx: Float, dy: Float): Float
+    fun pickNodeAt(x: Float, y: Float): String?
+    fun orbitCamera(dx: Float, dy: Float)
+    fun panCamera(dx: Float, dy: Float)
+    fun zoomCamera(scaleFactor: Float)
+    fun getSelectedNodeId(): String?
+    fun getInteractionMode(): InteractionMode
+    fun getGizmoTool(): GizmoTool
+    fun getGizmoSensitivity(): Float
+    fun getOrbitSensitivity(): Float
+    fun onSelectNode(nodeId: String?)
+    fun onGizmoDrag(axis: Int, delta: Float, tool: GizmoTool)
+    fun onGizmoDragEnd()
+    fun onSculptStroke(nodeId: String, worldHitPos: Vec3)
+    fun onSculptStrokeEnd()
+}
+
+class ViewportPointerEngine(
+    private val actions: ViewportPointerActions,
+    private val touchSlop: Float = 12f
+) {
+    enum class GestureMode {
+        NONE,
+        ORBIT,
+        GIZMO_DRAG,
+        SCULPT,
+        TWO_FINGER_NAV
+    }
+
+    var mode: GestureMode = GestureMode.NONE
+        private set
+
+    private val ownedPointers = LinkedHashMap<Long, Offset>()
+    private var activeGizmoAxis = -1
+    private var activeSculptNodeId: String? = null
+    private var primaryPointerId: Long = -1L
+
+    private var downX = 0f
+    private var downY = 0f
+    private var downTimeMs = 0L
+    private var movedBeyondSlop = false
+
+    private var lastX = 0f
+    private var lastY = 0f
+    private var lastMidX = 0f
+    private var lastMidY = 0f
+    private var lastSpan = 0f
+
+    val ownedPointerCount: Int
+        get() = ownedPointers.size
+
+    fun processEvent(samples: List<ViewportPointerSample>, eventTimeMs: Long): Set<Long> {
+        val consumedIds = HashSet<Long>()
+        val prevCount = ownedPointers.size
+        var endedPrimaryTapPos: Offset? = null
+        var anyAdded = false
+        var anyRemoved = false
+
+        for (s in samples) {
+            val isOwned = ownedPointers.containsKey(s.id)
+            if (s.pressed) {
+                if (isOwned) {
+                    ownedPointers[s.id] = Offset(s.x, s.y)
+                    consumedIds.add(s.id)
+                } else if (s.changedToDown && !s.isConsumed) {
+                    ownedPointers[s.id] = Offset(s.x, s.y)
+                    consumedIds.add(s.id)
+                    anyAdded = true
+                }
+            } else if (isOwned) {
+                if (s.id == primaryPointerId) {
+                    endedPrimaryTapPos = Offset(s.x, s.y)
+                }
+                ownedPointers.remove(s.id)
+                consumedIds.add(s.id)
+                anyRemoved = true
+            }
+        }
+
+        val currentCount = ownedPointers.size
+
+        if (prevCount == 0 && currentCount == 1) {
+            val entry = ownedPointers.entries.first()
+            primaryPointerId = entry.key
+            val pos = entry.value
+            downX = pos.x
+            downY = pos.y
+            lastX = pos.x
+            lastY = pos.y
+            downTimeMs = eventTimeMs
+            movedBeyondSlop = false
+            activeGizmoAxis = -1
+            activeSculptNodeId = null
+
+            val interaction = actions.getInteractionMode()
+            val selId = actions.getSelectedNodeId()
+            val tool = actions.getGizmoTool()
+
+            if (interaction == InteractionMode.SCULPT && selId != null) {
+                val hit = actions.pickMeshHit(selId, pos.x, pos.y)
+                if (hit != null) {
+                    mode = GestureMode.SCULPT
+                    activeSculptNodeId = selId
+                    movedBeyondSlop = true
+                    actions.onSculptStroke(selId, hit)
+                    return consumedIds
+                }
+            }
+
+            if (interaction != InteractionMode.SCULPT && selId != null && tool != GizmoTool.SELECT) {
+                val hitAxis = actions.pickGizmoAxisAt(pos.x, pos.y)
+                if (hitAxis != -1) {
+                    mode = GestureMode.GIZMO_DRAG
+                    activeGizmoAxis = hitAxis
+                    actions.setActiveGizmoAxis(hitAxis)
+                    movedBeyondSlop = true
+                    return consumedIds
+                }
+            }
+
+            mode = GestureMode.ORBIT
+            return consumedIds
+        }
+
+        if (currentCount >= 2) {
+            val iter = ownedPointers.values.iterator()
+            val p0 = iter.next()
+            val p1 = iter.next()
+            val midX = (p0.x + p1.x) * 0.5f
+            val midY = (p0.y + p1.y) * 0.5f
+            val span = hypot(p1.x - p0.x, p1.y - p0.y).coerceAtLeast(1f)
+
+            if (mode != GestureMode.TWO_FINGER_NAV || anyAdded || anyRemoved) {
+                finishSingleFingerActionIfNeeded()
+                mode = GestureMode.TWO_FINGER_NAV
+                movedBeyondSlop = true
+                lastMidX = midX
+                lastMidY = midY
+                lastSpan = span
+                return consumedIds
+            }
+
+            val dx = midX - lastMidX
+            val dy = midY - lastMidY
+            val orbitSens = actions.getOrbitSensitivity().coerceIn(0.2f, 3.0f)
+            if (abs(dx) > 0.25f || abs(dy) > 0.25f) {
+                actions.panCamera(dx * orbitSens, dy * orbitSens)
+            }
+            if (lastSpan > 1f) {
+                val scale = span / lastSpan
+                if (abs(scale - 1f) > 0.002f) {
+                    actions.zoomCamera(scale)
+                }
+            }
+            lastMidX = midX
+            lastMidY = midY
+            lastSpan = span
+            return consumedIds
+        }
+
+        if (currentCount == 1 && prevCount >= 2) {
+            val entry = ownedPointers.entries.first()
+            primaryPointerId = entry.key
+            lastX = entry.value.x
+            lastY = entry.value.y
+            movedBeyondSlop = true
+            mode = GestureMode.ORBIT
+            return consumedIds
+        }
+
+        if (currentCount == 1 && prevCount == 1) {
+            val entry = ownedPointers.entries.first()
+            val x = entry.value.x
+            val y = entry.value.y
+            val dx = x - lastX
+            val dy = y - lastY
+            lastX = x
+            lastY = y
+
+            if (!movedBeyondSlop && hypot(x - downX, y - downY) > touchSlop) {
+                movedBeyondSlop = true
+            }
+
+            when (mode) {
+                GestureMode.SCULPT -> {
+                    val nodeId = activeSculptNodeId
+                    if (nodeId != null) {
+                        val hit = actions.pickMeshHit(nodeId, x, y)
+                        if (hit != null) {
+                            actions.onSculptStroke(nodeId, hit)
+                        }
+                    }
+                }
+                GestureMode.GIZMO_DRAG -> {
+                    if (activeGizmoAxis in 0..2) {
+                        val tool = actions.getGizmoTool()
+                        val delta = if (tool == GizmoTool.ROTATE) {
+                            ((dx - dy) * 0.22f * actions.getGizmoSensitivity()).coerceIn(-10f, 10f)
+                        } else {
+                            actions.computeAxisDragDelta(activeGizmoAxis, dx, dy)
+                        }
+                        if (abs(delta) > 1e-5f) {
+                            actions.onGizmoDrag(activeGizmoAxis, delta, tool)
+                        }
+                    }
+                }
+                GestureMode.ORBIT -> {
+                    if (movedBeyondSlop) {
+                        val orbitSens = actions.getOrbitSensitivity().coerceIn(0.2f, 3.0f)
+                        actions.orbitCamera(dx * orbitSens, dy * orbitSens)
+                    }
+                }
+                else -> Unit
+            }
+            return consumedIds
+        }
+
+        if (currentCount == 0 && prevCount > 0) {
+            val isTap = prevCount == 1 &&
+                !movedBeyondSlop &&
+                mode == GestureMode.ORBIT &&
+                (eventTimeMs - downTimeMs) < 320L
+            val tapPos = endedPrimaryTapPos ?: Offset(lastX, lastY)
+
+            finishSingleFingerActionIfNeeded()
+            mode = GestureMode.NONE
+            primaryPointerId = -1L
+
+            if (isTap) {
+                val hitNodeId = actions.pickNodeAt(tapPos.x, tapPos.y)
+                actions.onSelectNode(hitNodeId)
+            }
+        }
+
+        return consumedIds
+    }
+
+    fun cancelAll() {
+        finishSingleFingerActionIfNeeded()
+        ownedPointers.clear()
+        mode = GestureMode.NONE
+        primaryPointerId = -1L
+        movedBeyondSlop = false
+    }
+
+    private fun finishSingleFingerActionIfNeeded() {
+        if (mode == GestureMode.GIZMO_DRAG) {
+            actions.setActiveGizmoAxis(-1)
+            activeGizmoAxis = -1
+            actions.onGizmoDragEnd()
+        } else if (mode == GestureMode.SCULPT) {
+            activeSculptNodeId = null
+            actions.onSculptStrokeEnd()
+        }
+    }
+}
+
 @Composable
 fun ViewportView(
     scene: StudioScene,
@@ -36,64 +305,99 @@ fun ViewportView(
     gizmoTool: GizmoTool,
     showGrid: Boolean,
     renderer: ViewportRenderer,
-    modifier: Modifier = Modifier,
     settings: StudioSettings = StudioSettings(),
+    onSelectNode: (String?) -> Unit,
+    onGizmoDrag: (axis: Int, delta: Float, tool: GizmoTool) -> Unit,
+    onGizmoDragEnd: () -> Unit,
+    onSculptStroke: (nodeId: String, worldHitPos: Vec3) -> Unit,
+    onSculptStrokeEnd: () -> Unit,
     onFpsUpdate: (Int) -> Unit = {},
-    onSelectNode: (String?) -> Unit = {},
-    onGizmoDrag: (axis: Int, delta: Float, tool: GizmoTool) -> Unit = { _, _, _ -> },
-    onGizmoDragEnd: () -> Unit = {},
-    onSculptStroke: (nodeId: String, worldHitPos: Vec3) -> Unit = { _, _ -> },
-    onSculptStrokeEnd: () -> Unit = {}
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var filamentFailed by remember(settings.renderEngine) { mutableStateOf(false) }
 
     val currentSelectedNodeId by rememberUpdatedState(selectedNodeId)
     val currentInteractionMode by rememberUpdatedState(interactionMode)
     val currentGizmoTool by rememberUpdatedState(gizmoTool)
     val currentSettings by rememberUpdatedState(settings)
-    val currentOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
     val currentOnSelectNode by rememberUpdatedState(onSelectNode)
     val currentOnGizmoDrag by rememberUpdatedState(onGizmoDrag)
     val currentOnGizmoDragEnd by rememberUpdatedState(onGizmoDragEnd)
     val currentOnSculptStroke by rememberUpdatedState(onSculptStroke)
     val currentOnSculptStrokeEnd by rememberUpdatedState(onSculptStrokeEnd)
-
-    var filamentFailed by remember(settings.renderEngine) { mutableStateOf(false) }
-
-
-    SideEffect {
-        renderer.updateScene(scene)
-        renderer.selectedNodeId = selectedNodeId
-        renderer.shadingMode = shadingMode
-        renderer.interactionMode = interactionMode
-        renderer.gizmoTool = gizmoTool
-        renderer.showGrid = showGrid
-        renderer.outlineColorHex = settings.outlineColorHex
-        renderer.outlineThickness = settings.outlineThickness
-        renderer.gizmoSensitivity = settings.gizmoSensitivity
-        renderer.orbitSensitivity = settings.orbitSensitivity
-        renderer.onFpsUpdate = { fps -> currentOnFpsUpdate(fps) }
-    }
+    val currentOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
 
     val touchSlop = remember(context) {
         ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(10f)
     }
 
-    val touchController = remember(renderer, touchSlop) {
-        ViewportTouchController(
-            renderer = renderer,
-            touchSlop = touchSlop,
-            getSelectedNodeId = { currentSelectedNodeId },
-            getInteractionMode = { currentInteractionMode },
-            getGizmoTool = { currentGizmoTool },
-            getGizmoSensitivity = { currentSettings.gizmoSensitivity },
-            getOrbitSensitivity = { currentSettings.orbitSensitivity },
-            onSelectNode = { currentOnSelectNode(it) },
-            onGizmoDrag = { axis, delta, tool -> currentOnGizmoDrag(axis, delta, tool) },
-            onGizmoDragEnd = { currentOnGizmoDragEnd() },
-            onSculptStroke = { nodeId, hit -> currentOnSculptStroke(nodeId, hit) },
-            onSculptStrokeEnd = { currentOnSculptStrokeEnd() }
+    val pointerEngine = remember(renderer, touchSlop) {
+        ViewportPointerEngine(
+            actions = object : ViewportPointerActions {
+                override fun pickMeshHit(nodeId: String, x: Float, y: Float): Vec3? =
+                    renderer.pickMeshHit(nodeId, x, y)
+                override fun pickGizmoAxisAt(x: Float, y: Float): Int =
+                    renderer.pickGizmoAxisAt(x, y)
+                override fun setActiveGizmoAxis(axis: Int) {
+                    renderer.activeGizmoAxis = axis
+                }
+                override fun computeAxisDragDelta(axis: Int, dx: Float, dy: Float): Float =
+                    renderer.computeAxisDragDelta(axis, dx, dy)
+                override fun pickNodeAt(x: Float, y: Float): String? =
+                    renderer.pickNodeAt(x, y)
+                override fun orbitCamera(dx: Float, dy: Float) =
+                    renderer.camera.orbit(dx, dy)
+                override fun panCamera(dx: Float, dy: Float) =
+                    renderer.camera.pan(dx, dy)
+                override fun zoomCamera(scaleFactor: Float) =
+                    renderer.camera.zoom(scaleFactor)
+                override fun getSelectedNodeId(): String? = currentSelectedNodeId
+                override fun getInteractionMode(): InteractionMode = currentInteractionMode
+                override fun getGizmoTool(): GizmoTool = currentGizmoTool
+                override fun getGizmoSensitivity(): Float = currentSettings.gizmoSensitivity
+                override fun getOrbitSensitivity(): Float = currentSettings.orbitSensitivity
+                override fun onSelectNode(nodeId: String?) = currentOnSelectNode(nodeId)
+                override fun onGizmoDrag(axis: Int, delta: Float, tool: GizmoTool) =
+                    currentOnGizmoDrag(axis, delta, tool)
+                override fun onGizmoDragEnd() = currentOnGizmoDragEnd()
+                override fun onSculptStroke(nodeId: String, worldHitPos: Vec3) =
+                    currentOnSculptStroke(nodeId, worldHitPos)
+                override fun onSculptStrokeEnd() = currentOnSculptStrokeEnd()
+            },
+            touchSlop = touchSlop
         )
+    }
+
+    val viewportTouchModifier = Modifier.pointerInput(pointerEngine) {
+        awaitPointerEventScope {
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val samples = event.changes.map { ch ->
+                        ViewportPointerSample(
+                            id = ch.id.value,
+                            x = ch.position.x,
+                            y = ch.position.y,
+                            pressed = ch.pressed,
+                            changedToDown = ch.pressed && !ch.previousPressed,
+                            isConsumed = ch.isConsumed
+                        )
+                    }
+                    val eventTimeMs = event.changes.firstOrNull()?.uptimeMillis ?: System.currentTimeMillis()
+                    val consumedIds = pointerEngine.processEvent(samples, eventTimeMs)
+                    if (consumedIds.isNotEmpty()) {
+                        for (ch in event.changes) {
+                            if (consumedIds.contains(ch.id.value)) {
+                                ch.consume()
+                            }
+                        }
+                    }
+                }
+            } finally {
+                pointerEngine.cancelAll()
+            }
+        }
     }
 
     if (filamentFailed) {
@@ -117,230 +421,9 @@ fun ViewportView(
             showGrid = showGrid,
             renderer = renderer,
             settings = settings,
-            onTouchEvent = { event -> touchController.onTouchEvent(event) },
             onFpsUpdate = { fps -> currentOnFpsUpdate(fps) },
             onFilamentUnavailable = { filamentFailed = true },
-            modifier = modifier
+            modifier = modifier.then(viewportTouchModifier)
         )
     }
-}
-
-
-private class ViewportTouchController(
-    private val renderer: ViewportRenderer,
-    private val touchSlop: Float,
-    private val getSelectedNodeId: () -> String?,
-    private val getInteractionMode: () -> InteractionMode,
-    private val getGizmoTool: () -> GizmoTool,
-    private val getGizmoSensitivity: () -> Float,
-    private val getOrbitSensitivity: () -> Float,
-    private val onSelectNode: (String?) -> Unit,
-    private val onGizmoDrag: (axis: Int, delta: Float, tool: GizmoTool) -> Unit,
-    private val onGizmoDragEnd: () -> Unit,
-    private val onSculptStroke: (nodeId: String, worldHitPos: Vec3) -> Unit,
-    private val onSculptStrokeEnd: () -> Unit
-) {
-    private enum class GestureMode {
-        NONE,
-        ORBIT,
-        GIZMO_DRAG,
-        SCULPT,
-        TWO_FINGER_NAV
-    }
-
-    private var mode = GestureMode.NONE
-    private var activeGizmoAxis = -1
-    private var activeSculptNodeId: String? = null
-
-    private var downX = 0f
-    private var downY = 0f
-    private var downTimeMs = 0L
-    private var movedBeyondSlop = false
-
-    private var lastX = 0f
-    private var lastY = 0f
-
-    private var lastMidX = 0f
-    private var lastMidY = 0f
-    private var lastSpan = 0f
-
-    fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                lastX = event.x
-                lastY = event.y
-                downTimeMs = event.eventTime
-                movedBeyondSlop = false
-                activeGizmoAxis = -1
-                activeSculptNodeId = null
-
-                val interaction = getInteractionMode()
-                val selId = getSelectedNodeId()
-                val tool = getGizmoTool()
-
-                if (interaction == InteractionMode.SCULPT && selId != null) {
-                    val hit = renderer.pickMeshHit(selId, event.x, event.y)
-                    if (hit != null) {
-                        mode = GestureMode.SCULPT
-                        activeSculptNodeId = selId
-                        movedBeyondSlop = true
-                        onSculptStroke(selId, hit)
-                        return true
-                    }
-                }
-
-                if (interaction != InteractionMode.SCULPT && selId != null && tool != GizmoTool.SELECT) {
-                    val hitAxis = renderer.pickGizmoAxisAt(event.x, event.y)
-                    if (hitAxis != -1) {
-                        mode = GestureMode.GIZMO_DRAG
-                        activeGizmoAxis = hitAxis
-                        renderer.activeGizmoAxis = hitAxis
-                        movedBeyondSlop = true
-                        return true
-                    }
-                }
-
-                mode = GestureMode.ORBIT
-                return true
-            }
-
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                if (event.pointerCount >= 2) {
-                    finishSingleFingerActionIfNeeded()
-                    mode = GestureMode.TWO_FINGER_NAV
-                    movedBeyondSlop = true
-                    lastMidX = (event.getX(0) + event.getX(1)) * 0.5f
-                    lastMidY = (event.getY(0) + event.getY(1)) * 0.5f
-                    lastSpan = hypot(
-                        event.getX(1) - event.getX(0),
-                        event.getY(1) - event.getY(0)
-                    ).coerceAtLeast(1f)
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                if (mode == GestureMode.TWO_FINGER_NAV && event.pointerCount >= 2) {
-                    val midX = (event.getX(0) + event.getX(1)) * 0.5f
-                    val midY = (event.getY(0) + event.getY(1)) * 0.5f
-                    val span = hypot(
-                        event.getX(1) - event.getX(0),
-                        event.getY(1) - event.getY(0)
-                    ).coerceAtLeast(1f)
-
-                    val dx = midX - lastMidX
-                    val dy = midY - lastMidY
-                    val orbitSens = getOrbitSensitivity().coerceIn(0.2f, 3.0f)
-                    if (absVal(dx) > 0.25f || absVal(dy) > 0.25f) {
-                        renderer.camera.pan(dx * orbitSens, dy * orbitSens)
-                    }
-                    if (lastSpan > 1f) {
-                        val scale = span / lastSpan
-                        if (absVal(scale - 1f) > 0.002f) {
-                            renderer.camera.zoom(scale)
-                        }
-                    }
-
-                    lastMidX = midX
-                    lastMidY = midY
-                    lastSpan = span
-                    return true
-                }
-
-                if (event.pointerCount == 1) {
-                    val x = event.x
-                    val y = event.y
-                    val dx = x - lastX
-                    val dy = y - lastY
-                    lastX = x
-                    lastY = y
-
-                    if (!movedBeyondSlop && hypot(x - downX, y - downY) > touchSlop) {
-                        movedBeyondSlop = true
-                    }
-
-                    when (mode) {
-                        GestureMode.SCULPT -> {
-                            val nodeId = activeSculptNodeId
-                            if (nodeId != null) {
-                                val hit = renderer.pickMeshHit(nodeId, x, y)
-                                if (hit != null) {
-                                    onSculptStroke(nodeId, hit)
-                                }
-                            }
-                        }
-
-                        GestureMode.GIZMO_DRAG -> {
-                            if (activeGizmoAxis in 0..2) {
-                                val tool = getGizmoTool()
-                                val delta = if (tool == GizmoTool.ROTATE) {
-                                    ((dx - dy) * 0.22f * getGizmoSensitivity()).coerceIn(-10f, 10f)
-                                } else {
-                                    renderer.computeAxisDragDelta(activeGizmoAxis, dx, dy)
-                                }
-                                if (absVal(delta) > 1e-5f) {
-                                    onGizmoDrag(activeGizmoAxis, delta, tool)
-                                }
-                            }
-                        }
-
-                        GestureMode.ORBIT -> {
-                            if (movedBeyondSlop) {
-                                val orbitSens = getOrbitSensitivity().coerceIn(0.2f, 3.0f)
-                                renderer.camera.orbit(dx * orbitSens, dy * orbitSens)
-                            }
-                        }
-
-                        else -> Unit
-                    }
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_POINTER_UP -> {
-                if (mode == GestureMode.TWO_FINGER_NAV && event.pointerCount <= 2) {
-
-                    mode = GestureMode.NONE
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_UP -> {
-                val isTap = !movedBeyondSlop &&
-                    mode == GestureMode.ORBIT &&
-                    (event.eventTime - downTimeMs) < 320L
-
-                finishSingleFingerActionIfNeeded()
-                mode = GestureMode.NONE
-
-                if (isTap) {
-                    val hitNodeId = renderer.pickNodeAt(event.x, event.y)
-                    onSelectNode(hitNodeId)
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                finishSingleFingerActionIfNeeded()
-                mode = GestureMode.NONE
-                return true
-            }
-        }
-        return false
-    }
-
-    private fun finishSingleFingerActionIfNeeded() {
-        if (mode == GestureMode.GIZMO_DRAG) {
-            renderer.activeGizmoAxis = -1
-            activeGizmoAxis = -1
-            onGizmoDragEnd()
-        } else if (mode == GestureMode.SCULPT) {
-            activeSculptNodeId = null
-            onSculptStrokeEnd()
-        }
-    }
-
-    private fun absVal(v: Float): Float = if (v < 0f) -v else v
 }
