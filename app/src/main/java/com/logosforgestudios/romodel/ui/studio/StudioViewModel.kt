@@ -414,7 +414,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
-                    ProjectStorage.loadProject(getApplication(), projectId)
+                    ProjectStorage.loadProject(getApplication<Application>(), projectId)
                 }.getOrNull()
             }
 
@@ -459,7 +459,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    ProjectStorage.saveProject(getApplication(), snapshot)
+                    ProjectStorage.saveProject(getApplication<Application>(), snapshot)
                 }
             }
             _uiState.update { state ->
@@ -1786,7 +1786,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    ModelImporter.importFromUri(getApplication(), uri)
+                    ModelImporter.importFromUri(getApplication<Application>(), uri)
                 }
             }
 
@@ -1832,7 +1832,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 CrashLogger.log("Imported ${addedNodes.size} mesh(es) from URI")
             }.onFailure { err ->
-                CrashLogger.recordError(getApplication(), "3D Model Import Failed", err)
+                CrashLogger.recordError(getApplication<Application>(), "3D Model Import Failed", err)
                 setStatus("Import failed: ${err.message ?: "unsupported file"}")
             }
         }
@@ -2098,7 +2098,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private fun ensureExportsDir(): File {
-        val exportsDir = ProjectStorage.exportsDir(getApplication())
+        val exportsDir = ProjectStorage.exportsDir(getApplication<Application>())
         if (!exportsDir.exists()) {
             exportsDir.mkdirs()
         }
