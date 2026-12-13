@@ -66,7 +66,7 @@ class RoModelMcpServer(
         const val DEFAULT_CLOUD_RELAY_URL = "https://romodel-mcp-relay.asrobloxplayz.workers.dev"
         private const val PROTOCOL_VERSION = "2025-03-26"
         private const val SERVER_NAME = "romodel-mcp"
-        private const val SERVER_VERSION = "1.2.0"
+        private const val SERVER_VERSION = "1.3.0"
         private const val SESSION_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
         fun generateSessionCode(length: Int = 6): String {
@@ -324,7 +324,7 @@ class RoModelMcpServer(
                 append("Connection: Upgrade\r\n")
                 append("Sec-WebSocket-Key: ").append(secKey).append("\r\n")
                 append("Sec-WebSocket-Version: 13\r\n")
-                append("User-Agent: RoModel-Android-MCP/1.2\r\n\r\n")
+                append("User-Agent: RoModel-Android-MCP/1.3\r\n\r\n")
             }
             out.write(handshake.toByteArray(Charsets.US_ASCII))
             out.flush()
@@ -696,6 +696,16 @@ class RoModelMcpServer(
                         }
                     })
                 }
+                val vfxArr = JSONArray()
+                for (v in state.vfxEmitters) {
+                    vfxArr.put(JSONObject().apply {
+                        put("id", v.id)
+                        put("name", v.name)
+                        put("isPlaying", v.isPlaying)
+                        put("attachedNodeId", v.attachedNodeId ?: JSONObject.NULL)
+                        put("position", vec3Json(v.position))
+                    })
+                }
                 JSONObject().apply {
                     put("projectName", scene.metadata.name)
                     put("selectedNodeId", state.selectedNodeId ?: JSONObject.NULL)
@@ -706,6 +716,7 @@ class RoModelMcpServer(
                     put("isPlaying", state.isPlaying)
                     put("nodeCount", scene.nodes.size)
                     put("nodes", nodesArr)
+                    put("vfxEmitters", vfxArr)
                 }.toString(2)
             }
 
@@ -751,6 +762,62 @@ class RoModelMcpServer(
                 viewModel.addCustomPart(partName, shape, width, height, depth, segments, wall, parentId)
                 val newId = viewModel.uiState.value.selectedNodeId
                 JSONObject().put("ok", newId != null).put("nodeId", newId ?: JSONObject.NULL).toString()
+            }
+
+            "add_vfx" -> {
+                val preset = args.optString("preset", "fire")
+                val pos = parseVec3(args.optJSONArray("position"))
+                val attachId = if (args.has("nodeId") || args.has("name")) resolveNodeId(args) else null
+                val emitterId = viewModel.addVfxPreset(
+                    presetName = preset,
+                    position = pos,
+                    attachNodeId = attachId
+                ) ?: error("Unknown VFX preset '$preset'. Valid: fire, smoke, sparkle, explosion, rain")
+                JSONObject().apply {
+                    put("ok", true)
+                    put("emitterId", emitterId)
+                    put("preset", preset)
+                    put("attachedNodeId", attachId ?: JSONObject.NULL)
+                }.toString()
+            }
+
+            "manage_vfx" -> {
+                val action = args.optString("action", "list").lowercase(Locale.US)
+                val emitterId = args.optString("emitterId", "").trim()
+                when (action) {
+                    "clear" -> {
+                        viewModel.clearAllVfx()
+                        JSONObject().put("ok", true).put("action", "clear").toString()
+                    }
+                    "remove" -> {
+                        if (emitterId.isEmpty()) error("Missing emitterId")
+                        viewModel.removeVfxEmitter(emitterId)
+                        JSONObject().put("ok", true).put("removed", emitterId).toString()
+                    }
+                    "play", "replay" -> {
+                        if (emitterId.isEmpty()) error("Missing emitterId")
+                        viewModel.replayVfxEmitter(emitterId)
+                        JSONObject().put("ok", true).put("playing", emitterId).toString()
+                    }
+                    "pause", "toggle" -> {
+                        if (emitterId.isEmpty()) error("Missing emitterId")
+                        viewModel.toggleVfxEmitterPlay(emitterId)
+                        JSONObject().put("ok", true).put("toggled", emitterId).toString()
+                    }
+                    else -> {
+                        val arr = JSONArray()
+                        for (v in viewModel.uiState.value.vfxEmitters) {
+                            arr.put(JSONObject().apply {
+                                put("id", v.id)
+                                put("name", v.name)
+                                put("isPlaying", v.isPlaying)
+                                put("attachedNodeId", v.attachedNodeId ?: JSONObject.NULL)
+                                put("position", vec3Json(v.position))
+                            })
+                        }
+                        JSONObject().put("ok", true).put("emitters", arr).toString(2)
+                    }
+                }
             }
 
             "select_node" -> {
@@ -962,7 +1029,7 @@ class RoModelMcpServer(
     // -------------------------------------------------------------------------
 
     private fun buildToolDefinitions(): JSONArray = JSONArray().apply {
-        put(toolDef("get_scene_info", "Inspect the current RoModel 3D scene hierarchy, transforms, mesh counts, and timeline state.", JSONObject()))
+        put(toolDef("get_scene_info", "Inspect the current RoModel 3D scene hierarchy, transforms, mesh counts, VFX emitters, and timeline state.", JSONObject()))
         put(toolDef("add_object", "Add a 3D primitive, light, camera, bone, or Roblox R6/R15 rig to the scene.", JSONObject().apply {
             put("type", prop("string", "Object type: cube, uvsphere, icosphere, cylinder, cone, torus, plane, capsule, pyramid, wedge, cornerwedge, arch, stairs, pipe, gear, hollowbox, terrain, pointlight, directionallight, spotlight, arealight, hemispherelight, camera, empty, bone, r6rig, r15rig"))
             put("name", prop("string", "Optional custom name"))
@@ -980,6 +1047,16 @@ class RoModelMcpServer(
             put("segments", prop("integer", "Radial/subdivision segments (3..64)"))
             put("wallThickness", prop("number", "Wall thickness for hollow shapes"))
         }, listOf("shape")))
+        put(toolDef("add_vfx", "Spawn a live 3D particle VFX emitter (fire, smoke, sparkle, explosion, or rain).", JSONObject().apply {
+            put("preset", prop("string", "VFX preset: fire, smoke, sparkle, explosion, or rain"))
+            put("position", vecProp("Optional [x, y, z] world position"))
+            put("nodeId", prop("string", "Optional node ID to attach the VFX emitter to"))
+            put("name", prop("string", "Optional node name to attach the VFX emitter to"))
+        }, listOf("preset")))
+        put(toolDef("manage_vfx", "List, replay, pause/resume, remove, or clear active VFX emitters.", JSONObject().apply {
+            put("action", prop("string", "list, play, pause, remove, or clear"))
+            put("emitterId", prop("string", "Emitter ID (required for play, pause, remove)"))
+        }, listOf("action")))
         put(toolDef("select_node", "Select a scene node by nodeId or name.", JSONObject().apply {
             put("nodeId", prop("string", "Node UUID"))
             put("name", prop("string", "Node name (case-insensitive)"))

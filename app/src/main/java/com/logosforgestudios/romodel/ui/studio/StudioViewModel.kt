@@ -72,6 +72,14 @@ enum class InspectorTab(val label: String) {
     RIG("Rig")
 }
 
+data class VfxEmitterSummary(
+    val id: String,
+    val name: String,
+    val isPlaying: Boolean,
+    val attachedNodeId: String?,
+    val position: Vec3
+)
+
 data class StudioUiState(
     val scene: StudioScene,
     val selectedNodeId: String? = null,
@@ -102,6 +110,7 @@ data class StudioUiState(
     val showGrid: Boolean = true,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
+    val vfxEmitters: List<VfxEmitterSummary> = emptyList(),
     val mcpRunning: Boolean = false,
     val mcpUrl: String = "",
     val mcpRelayBaseUrl: String = RoModelMcpServer.DEFAULT_CLOUD_RELAY_URL,
@@ -139,6 +148,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var sculptStrokeUndoCaptured = false
     private var lastSculptLocalHit: Vec3? = null
     private var previousNonWireframeShading: ShadingMode = ShadingMode.PBR
+
+    /** Scene-level VFX particle engine (Fire, Smoke, Sparkle, Explosion, Rain). */
+    val vfxManager = VfxManager()
+    private val vfxAttachments = LinkedHashMap<String, String>() // emitterId -> nodeId
 
     private val mcpPrefs = application.getSharedPreferences(MCP_PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -187,6 +200,113 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Optional hook registered by the active viewport to capture a GLES3 framebuffer PNG. */
     var onRenderViewportRequest: (((Bitmap) -> Unit) -> Unit)? = null
+
+    // -------------------------------------------------------------------------
+    // VFX Particle System Control
+    // -------------------------------------------------------------------------
+
+    fun addVfxPreset(
+        presetName: String,
+        position: Vec3? = null,
+        attachToSelected: Boolean = false,
+        attachNodeId: String? = null
+    ): String? {
+        val normalized = presetName.trim().lowercase(Locale.US)
+        val template: VfxTemplate = when (normalized) {
+            "fire" -> VfxPresets.fire()
+            "smoke" -> VfxPresets.smoke()
+            "sparkle", "sparkles", "sparks" -> VfxPresets.sparkle()
+            "explosion", "boom" -> VfxPresets.explosion()
+            "rain" -> VfxPresets.rain()
+            else -> {
+                setStatus("Unknown VFX preset: $presetName")
+                return null
+            }
+        }
+
+        val state = _uiState.value
+        val resolvedAttachId = attachNodeId?.takeIf { state.scene.findNode(it) != null }
+            ?: if (attachToSelected) state.selectedNodeId?.takeIf { state.scene.findNode(it) != null } else null
+
+        val spawnPos = position ?: when {
+            resolvedAttachId != null -> {
+                val m = state.scene.getWorldMatrix(resolvedAttachId).m
+                Vec3(m[12], m[13], m[14])
+            }
+            normalized == "rain" -> Vec3(0f, 5.5f, 0f)
+            else -> Vec3(0f, 0.5f, 0f)
+        }
+
+        val emitterId = vfxManager.createEmitter(template, spawnPos)
+        if (resolvedAttachId != null) {
+            vfxAttachments[emitterId] = resolvedAttachId
+        }
+        vfxManager.play(emitterId)
+        publishVfxState()
+        setStatus("Spawned ${template.name} VFX")
+        return emitterId
+    }
+
+    fun toggleVfxEmitterPlay(emitterId: String) {
+        val emitter = vfxManager.getEmitter(emitterId) ?: return
+        if (emitter.isPlaying) {
+            vfxManager.pause(emitterId)
+        } else {
+            vfxManager.play(emitterId)
+        }
+        publishVfxState()
+    }
+
+    fun replayVfxEmitter(emitterId: String) {
+        vfxManager.play(emitterId)
+        publishVfxState()
+    }
+
+    fun removeVfxEmitter(emitterId: String) {
+        vfxManager.removeEmitter(emitterId)
+        vfxAttachments.remove(emitterId)
+        publishVfxState()
+        setStatus("Removed VFX emitter")
+    }
+
+    fun clearAllVfx() {
+        vfxManager.clear()
+        vfxAttachments.clear()
+        publishVfxState()
+        setStatus("Cleared all VFX emitters")
+    }
+
+    /** Called every frame by the viewport VFX overlay on the Main thread. */
+    fun updateVfx(dtSec: Float) {
+        if (vfxManager.allEmitters().isEmpty()) return
+        val scene = _uiState.value.scene
+        if (vfxAttachments.isNotEmpty()) {
+            val iter = vfxAttachments.entries.iterator()
+            while (iter.hasNext()) {
+                val (emitterId, nodeId) = iter.next()
+                if (scene.findNode(nodeId) != null) {
+                    val m = scene.getWorldMatrix(nodeId).m
+                    vfxManager.setPosition(emitterId, Vec3(m[12], m[13], m[14]))
+                } else {
+                    iter.remove()
+                }
+            }
+        }
+        vfxManager.update(dtSec.coerceIn(0f, 0.1f))
+    }
+
+    private fun publishVfxState() {
+        val summaries = vfxManager.allEmitters().map { e ->
+            VfxEmitterSummary(
+                id = e.id,
+                name = e.template.name,
+                isPlaying = e.isPlaying,
+                attachedNodeId = vfxAttachments[e.id],
+                position = e.worldPosition
+            )
+        }
+        _uiState.update { it.copy(vfxEmitters = summaries) }
+    }
 
     // -------------------------------------------------------------------------
     // Embedded MCP Server & Cloud Relay Control
@@ -288,6 +408,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         gizmoDragUndoCaptured = false
         sculptStrokeUndoCaptured = false
         undoManager.clear()
+        vfxManager.clear()
+        vfxAttachments.clear()
 
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
@@ -310,6 +432,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     currentFrame = 0f,
                     isPlaying = false,
                     fps = clipFps,
+                    vfxEmitters = emptyList(),
                     canUndo = undoManager.canUndo,
                     canRedo = undoManager.canRedo,
                     statusMessage = if (loaded != null) {
@@ -1782,6 +1905,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         playbackJob?.cancel()
         playbackJob = null
+        vfxManager.clear()
+        vfxAttachments.clear()
         if (_uiState.value.mcpRunning || _uiState.value.mcpRelayConnected) {
             runCatching { mcpServer.stop() }
         }

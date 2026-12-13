@@ -16,6 +16,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -65,6 +66,8 @@ import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
@@ -74,10 +77,12 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -90,14 +95,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -107,6 +116,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.logosforgestudios.romodel.engine.math.AABB
 import com.logosforgestudios.romodel.engine.math.Vec3
+import com.logosforgestudios.romodel.engine.math.Vec4
 import com.logosforgestudios.romodel.engine.mcp.RoModelMcpServer
 import com.logosforgestudios.romodel.engine.render.ViewportRenderer
 import com.logosforgestudios.romodel.engine.render.ViewportView
@@ -114,8 +124,12 @@ import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
+import com.logosforgestudios.romodel.engine.vfx.VfxBlendMode
 import com.logosforgestudios.romodel.ui.theme.RoModelIcons
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlin.math.PI
+import kotlin.math.tan
 
 @Composable
 fun StudioScreen(
@@ -130,6 +144,7 @@ fun StudioScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showMcpDialog by remember { mutableStateOf(false) }
+    var showVfxDialog by remember { mutableStateOf(false) }
     var showHierarchy by remember { mutableStateOf(true) }
     var showJoystick by remember { mutableStateOf(true) }
 
@@ -249,12 +264,14 @@ fun StudioScreen(
                 showTimeline = state.timelineExpanded,
                 showHierarchy = showHierarchy,
                 showInspector = state.inspectorExpanded,
+                vfxActive = state.vfxEmitters.isNotEmpty(),
                 mcpActive = state.mcpRunning || state.mcpRelayConnected,
                 onBackToHub = onBackToHub,
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
                 onSelectShading = { viewModel.setShadingMode(it) },
                 onOpenAddDialog = { showAddDialog = true },
+                onOpenVfxDialog = { showVfxDialog = true },
                 onImportModel = { importLauncher.launch(arrayOf("*/*")) },
                 onOpenExportDialog = { showExportDialog = true },
                 onSave = { viewModel.saveProject() },
@@ -335,6 +352,15 @@ fun StudioScreen(
                         onSculptStroke = { _, worldHitPos -> viewModel.applySculptAt(worldHitPos) },
                         onSculptStrokeEnd = { viewModel.commitSculptStroke() }
                     )
+
+                    // Live 3D-Projected Particle VFX Overlay (works on both Filament & OpenGL ES)
+                    if (state.vfxEmitters.isNotEmpty()) {
+                        VfxViewportOverlay(
+                            viewModel = viewModel,
+                            renderer = renderer,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
 
                     // Top-Left Floating Mode Pill & Stats Chip
                     Row(
@@ -574,6 +600,21 @@ fun StudioScreen(
         )
     }
 
+    if (showVfxDialog) {
+        VfxStudioDialog(
+            emitters = state.vfxEmitters,
+            hasSelection = state.selectedNodeId != null,
+            onSpawnPreset = { preset, attach ->
+                viewModel.addVfxPreset(presetName = preset, attachToSelected = attach)
+            },
+            onTogglePlay = { viewModel.toggleVfxEmitterPlay(it) },
+            onReplay = { viewModel.replayVfxEmitter(it) },
+            onRemove = { viewModel.removeVfxEmitter(it) },
+            onClearAll = { viewModel.clearAllVfx() },
+            onDismiss = { showVfxDialog = false }
+        )
+    }
+
     if (showMcpDialog) {
         McpServerDialog(
             running = state.mcpRunning,
@@ -590,6 +631,299 @@ fun StudioScreen(
             onDismiss = { showMcpDialog = false }
         )
     }
+}
+
+@Composable
+private fun VfxViewportOverlay(
+    viewModel: StudioViewModel,
+    renderer: ViewportRenderer,
+    modifier: Modifier = Modifier
+) {
+    var frameTick by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(viewModel) {
+        var lastNanos = 0L
+        while (isActive) {
+            withFrameNanos { nowNanos ->
+                if (lastNanos != 0L) {
+                    val dtSec = ((nowNanos - lastNanos) / 1_000_000_000.0).toFloat()
+                    viewModel.updateVfx(dtSec)
+                }
+                lastNanos = nowNanos
+                frameTick++
+            }
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        @Suppress("UNUSED_VARIABLE")
+        val tick = frameTick
+        val w = size.width
+        val h = size.height
+        if (w <= 1f || h <= 1f) return@Canvas
+
+        val cam = renderer.camera
+        val aspect = w / h
+        val vp = cam.getProjectionMatrix(aspect) * cam.getViewMatrix()
+        val eye = cam.getEyePosition()
+        val halfFovTan = tan((cam.fovDeg * 0.5f) * (PI / 180.0)).toFloat().coerceAtLeast(0.1f)
+        val focalPx = (h * 0.5f) / halfFovTan
+
+        for (emitter in viewModel.vfxManager.allEmitters()) {
+            val isAdditive = emitter.template.blendMode == VfxBlendMode.ADDITIVE
+            val isRain = emitter.template.name.equals("Rain", ignoreCase = true)
+            val particles = emitter.particles
+            for (i in 0 until particles.size) {
+                val p = particles[i]
+                val alpha = p.a.coerceIn(0f, 1f)
+                if (alpha <= 0.01f || p.size <= 0.001f) continue
+
+                val clip = vp * Vec4(p.position.x, p.position.y, p.position.z, 1f)
+                if (clip.w <= 0.05f) continue
+                val invW = 1f / clip.w
+                val ndcX = clip.x * invW
+                val ndcY = clip.y * invW
+                if (ndcX < -1.3f || ndcX > 1.3f || ndcY < -1.3f || ndcY > 1.3f) continue
+
+                val sx = (ndcX + 1f) * 0.5f * w
+                val sy = (1f - ndcY) * 0.5f * h
+                val dist = eye.distanceTo(p.position).coerceAtLeast(0.25f)
+                val radiusPx = ((p.size * focalPx) / dist).coerceIn(1.5f, 96f)
+
+                val r = p.r.coerceIn(0f, 1f)
+                val g = p.g.coerceIn(0f, 1f)
+                val b = p.b.coerceIn(0f, 1f)
+
+                if (isRain) {
+                    val streakLen = (radiusPx * 6.5f).coerceIn(8f, 42f)
+                    drawLine(
+                        color = Color(r, g, b, alpha * 0.85f),
+                        start = Offset(sx, sy - streakLen * 0.5f),
+                        end = Offset(sx - streakLen * 0.08f, sy + streakLen * 0.5f),
+                        strokeWidth = radiusPx.coerceIn(1.2f, 3.0f),
+                        cap = StrokeCap.Round
+                    )
+                } else if (isAdditive) {
+                    // Outer soft bloom halo + bright hot core
+                    drawCircle(
+                        color = Color(r, g, b, alpha * 0.22f),
+                        radius = radiusPx * 2.1f,
+                        center = Offset(sx, sy)
+                    )
+                    drawCircle(
+                        color = Color(r, g, b, alpha * 0.65f),
+                        radius = radiusPx * 1.15f,
+                        center = Offset(sx, sy)
+                    )
+                    drawCircle(
+                        color = Color(
+                            (r + 0.35f).coerceAtMost(1f),
+                            (g + 0.35f).coerceAtMost(1f),
+                            (b + 0.35f).coerceAtMost(1f),
+                            alpha * 0.92f
+                        ),
+                        radius = radiusPx * 0.52f,
+                        center = Offset(sx, sy)
+                    )
+                } else {
+                    // Soft volumetric alpha puff (Smoke, etc.)
+                    drawCircle(
+                        color = Color(r, g, b, alpha * 0.26f),
+                        radius = radiusPx * 1.45f,
+                        center = Offset(sx, sy)
+                    )
+                    drawCircle(
+                        color = Color(r, g, b, alpha * 0.55f),
+                        radius = radiusPx * 0.85f,
+                        center = Offset(sx, sy)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VfxStudioDialog(
+    emitters: List<VfxEmitterSummary>,
+    hasSelection: Boolean,
+    onSpawnPreset: (preset: String, attachToSelected: Boolean) -> Unit,
+    onTogglePlay: (String) -> Unit,
+    onReplay: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var attachToSelected by remember { mutableStateOf(hasSelection) }
+    val presets = listOf(
+        Triple("fire", "Fire", "Warm rising flames + glow"),
+        Triple("smoke", "Smoke", "Soft drifting smoke plume"),
+        Triple("sparkle", "Sparkle", "Golden burst & falling sparks"),
+        Triple("explosion", "Explosion", "150-particle radial blast"),
+        Triple("rain", "Rain", "Wide overhead weather streaks")
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.Whatshot,
+                contentDescription = "VFX Particle Studio",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = "VFX Particle Studio",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Attach to Selected Object",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Switch(
+                        checked = attachToSelected && hasSelection,
+                        enabled = hasSelection,
+                        onCheckedChange = { attachToSelected = it }
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { (id, title, desc) ->
+                        Surface(
+                            onClick = { onSpawnPreset(id, attachToSelected && hasSelection) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Spawn $title",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (emitters.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Active Emitters (${emitters.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        TextButton(onClick = onClearAll) {
+                            Text("Clear All", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    emitters.forEach { em ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = em.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (em.attachedNodeId != null) "Attached • ${if (em.isPlaying) "Playing" else "Paused"}" else if (em.isPlaying) "Playing" else "Paused",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onReplay(em.id) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Replay Burst",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onTogglePlay(em.id) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (em.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (em.isPlaying) "Pause" else "Play",
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemove(em.id) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Remove",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        }
+    )
 }
 
 @Composable
@@ -899,12 +1233,14 @@ private fun StudioTopBar(
     showTimeline: Boolean,
     showHierarchy: Boolean,
     showInspector: Boolean,
+    vfxActive: Boolean,
     mcpActive: Boolean,
     onBackToHub: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSelectShading: (ShadingMode) -> Unit,
     onOpenAddDialog: () -> Unit,
+    onOpenVfxDialog: () -> Unit,
     onImportModel: () -> Unit,
     onOpenExportDialog: () -> Unit,
     onSave: () -> Unit,
@@ -997,13 +1333,22 @@ private fun StudioTopBar(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
 
-                // All-Icon Primary Actions: Add, Import, Export, Save
+                // All-Icon Primary Actions: Add, VFX, Import, Export, Save
                 StudioTooltipIconButton(
                     icon = Icons.Rounded.Add,
                     label = "Add Object",
                     active = true,
                     iconSizeDp = 20,
                     onClick = onOpenAddDialog,
+                    onShowTooltip = onShowTooltip
+                )
+                StudioTooltipIconButton(
+                    icon = Icons.Rounded.Whatshot,
+                    label = "VFX Particles (Fire, Smoke, Sparkle, Explosion, Rain)",
+                    active = vfxActive,
+                    useSecondaryAccent = true,
+                    iconSizeDp = 19,
+                    onClick = onOpenVfxDialog,
                     onShowTooltip = onShowTooltip
                 )
                 StudioTooltipIconButton(
