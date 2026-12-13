@@ -456,9 +456,9 @@ object ModelImporter {
                                 currentPropName == "DoubleSided" -> doubleSided = text.equals("true", ignoreCase = true)
                                 currentPropName == "Color3uint8" -> {
                                     val c = text.toLongOrNull() ?: 0xFFC7CCD6L
-                                    r = ((c shr 16) and 0xFF) / 255f
-                                    g = ((c shr 8) and 0xFF) / 255f
-                                    b = (c and 0xFF) / 255f
+                                    r = ((c shr 16) and 0xFFL) / 255f
+                                    g = ((c shr 8) and 0xFFL) / 255f
+                                    b = (c and 0xFFL) / 255f
                                 }
                             }
                         }

@@ -1,5 +1,6 @@
 package com.logosforgestudios.romodel.engine.mcp
 
+import android.app.Application
 import android.util.Base64
 import android.util.Log
 import com.logosforgestudios.romodel.engine.io.CrashLogger
@@ -36,17 +37,6 @@ import javax.net.ssl.SSLSocketFactory
 /**
  * Embedded Model Context Protocol (MCP) Streamable HTTP Server (protocol 2025-03-26)
  * + Outbound Cloud WebSocket Relay Client for RoModel Studio.
- *
- * Supports TWO connection modes simultaneously:
- * 1. Cloud HTTPS Relay (for Claude Web/Mobile & ChatGPT):
- *      Phone connects outbound via WSS to Cloudflare Worker Durable Object:
- *        wss://romodel-mcp-relay.asrobloxplayz.workers.dev/ws/<SESSION_CODE>
- *      Claude/ChatGPT connects to:
- *        https://romodel-mcp-relay.asrobloxplayz.workers.dev/mcp/<SESSION_CODE>
- * 2. Local LAN / USB ADB:
- *      POST http://<phone-ip>:8765/mcp
- *
- * Zero third-party networking dependencies.
  */
 class RoModelMcpServer(
     private val viewModel: StudioViewModel,
@@ -220,7 +210,7 @@ class RoModelMcpServer(
             url
         }.onFailure { err ->
             isRunning = false
-            CrashLogger.recordError(viewModel.getApplication(), "MCP Server Start Failed", err)
+            CrashLogger.recordError(viewModel.getApplication<Application>(), "MCP Server Start Failed", err)
             emitStatus("Start failed: ${err.message}")
         }
     }
@@ -313,7 +303,6 @@ class RoModelMcpServer(
             val out = sock.getOutputStream()
             val input = BufferedInputStream(sock.getInputStream())
 
-            // RFC 6455 HTTP/1.1 WebSocket Upgrade Handshake
             val keyBytes = ByteArray(16).also { rng.nextBytes(it) }
             val secKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
             val hostHeader = if ((isTls && targetPort == 443) || (!isTls && targetPort == 80)) host else "$host:$targetPort"
@@ -385,9 +374,9 @@ class RoModelMcpServer(
                     }
 
                     when (opcode) {
-                        0x8 -> break // Close
-                        0x9 -> sendWsControlFrame(out, 0xA, payload) // Ping -> Pong
-                        0xA -> Unit // Pong
+                        0x8 -> break
+                        0x9 -> sendWsControlFrame(out, 0xA, payload)
+                        0xA -> Unit
                         0x1, 0x0 -> {
                             fragmentBuf.write(payload)
                             if (fin) {
@@ -582,8 +571,9 @@ class RoModelMcpServer(
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n")
             append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id\r\n")
+            append("Access-Control-Expose-Headers: Mcp-Session-Id\r\n")
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(Charsets.US_ASCII))
