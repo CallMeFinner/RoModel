@@ -14,13 +14,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.material.icons.rounded.Exposure
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,11 +49,12 @@ import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Contrast
-import androidx.compose.material.icons.rounded.Grid4x4
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Exposure
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.Grid4x4
 import androidx.compose.material.icons.rounded.GridOff
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.NearMe
@@ -65,9 +63,11 @@ import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -78,6 +78,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -102,8 +103,8 @@ import com.logosforgestudios.romodel.engine.render.ViewportView
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
-import com.logosforgestudios.romodel.ui.theme.RoModelIcons
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
+import com.logosforgestudios.romodel.ui.theme.RoModelIcons
 import kotlinx.coroutines.delay
 
 @Composable
@@ -119,6 +120,7 @@ fun StudioScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showHierarchy by remember { mutableStateOf(true) }
+    var showJoystick by remember { mutableStateOf(true) }
 
     LaunchedEffect(settings) {
         viewModel.applySettings(settings)
@@ -360,14 +362,16 @@ fun StudioScreen(
                             .padding(start = 10.dp)
                     )
 
-                    // Right-Edge Vertical Floating Camera/View Strip (Frame, Reset 1:1, Grid, Post-FX)
+                    // Right-Edge Vertical Floating Camera/View Strip (Frame, Reset, Grid, Joystick, Post-FX)
                     FloatingCameraStrip(
                         showGrid = state.showGrid,
+                        showJoystick = showJoystick,
                         postFxActive = state.postProcessSelected ||
                             (state.inspectorExpanded && state.activeTab == InspectorTab.POST_FX),
                         onFrameCamera = onFrameCamera,
                         onResetCamera = { renderer.camera.reset() },
                         onToggleGrid = { viewModel.toggleGrid() },
+                        onToggleJoystick = { showJoystick = !showJoystick },
                         onOpenPostFx = { viewModel.selectPostProcess() },
                         onShowTooltip = { viewModel.showTooltip(it) },
                         modifier = Modifier
@@ -381,6 +385,31 @@ fun StudioScreen(
                         animationSpec = tween(180, easing = FastOutSlowInEasing),
                         label = "actionBarBottomPad"
                     )
+
+                    // Bottom-Left Roblox-Style Movement Joystick (Forward / Backward / Left / Right / Up / Down)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showJoystick,
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(150)),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 12.dp, bottom = actionBarBottomPad)
+                    ) {
+                        RobloxJoystick(
+                            size = 112.dp,
+                            knobSize = 44.dp,
+                            showVerticalControls = true,
+                            onMoveFrame = { forward, strafe, vertical, dtSec ->
+                                renderer.camera.moveByJoystick(
+                                    forward = forward,
+                                    strafe = strafe,
+                                    vertical = vertical,
+                                    dtSec = dtSec
+                                )
+                            }
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -522,7 +551,6 @@ fun StudioScreen(
             }
         )
     }
-
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1050,10 +1078,12 @@ private fun FloatingToolRail(
 @Composable
 private fun FloatingCameraStrip(
     showGrid: Boolean,
+    showJoystick: Boolean,
     postFxActive: Boolean,
     onFrameCamera: () -> Unit,
     onResetCamera: () -> Unit,
     onToggleGrid: () -> Unit,
+    onToggleJoystick: () -> Unit,
     onOpenPostFx: () -> Unit,
     onShowTooltip: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -1090,6 +1120,13 @@ private fun FloatingCameraStrip(
                 contentDescription = "Toggle Floor Grid",
                 selected = showGrid,
                 onClick = onToggleGrid,
+                onShowTooltip = onShowTooltip
+            )
+            FloatingRailIconButton(
+                icon = Icons.Rounded.SportsEsports,
+                contentDescription = "Toggle Movement Joystick",
+                selected = showJoystick,
+                onClick = onToggleJoystick,
                 onShowTooltip = onShowTooltip
             )
             FloatingRailIconButton(

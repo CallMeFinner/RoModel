@@ -39,7 +39,7 @@ private const val DEG_TO_RAD = (PI / 180.0).toFloat()
 
 /**
  * Interactive 3D orbital studio camera with spherical orbit, screen-space pan,
- * logarithmic pinch zoom, AABB framing, and exact ray unprojection.
+ * Roblox-style joystick movement, logarithmic pinch zoom, AABB framing, and exact ray unprojection.
  */
 class OrbitCamera(
     var target: Vec3 = Vec3.ZERO,
@@ -109,6 +109,36 @@ class OrbitCamera(
         val up = right.cross(forward).normalized()
         val panSpeed = distance * 0.0016f
         target = target - (right * (dx * panSpeed)) + (up * (dy * panSpeed))
+    }
+
+    /**
+     * Moves the camera smoothly in world space relative to the current camera yaw,
+     * matching Roblox thumbstick controls:
+     * - [forward]: +1 = forward (where camera faces), -1 = backward
+     * - [strafe]:  +1 = right, -1 = left
+     * - [vertical]: +1 = up (+Y), -1 = down (-Y)
+     */
+    fun moveByJoystick(
+        forward: Float,
+        strafe: Float,
+        vertical: Float = 0f,
+        dtSec: Float,
+        baseSpeed: Float = 6.5f
+    ) {
+        if (dtSec <= 0f) return
+        val yawRad = yawDeg * DEG_TO_RAD
+        val fwdX = -sin(yawRad)
+        val fwdZ = -cos(yawRad)
+        val rightX = cos(yawRad)
+        val rightZ = -sin(yawRad)
+
+        val distanceScale = (distance * 0.65f).coerceIn(2.5f, 36.0f)
+        val step = baseSpeed * (distanceScale / 6.5f) * dtSec
+        target = Vec3(
+            x = target.x + (fwdX * forward + rightX * strafe) * step,
+            y = target.y + vertical * step,
+            z = target.z + (fwdZ * forward + rightZ * strafe) * step
+        )
     }
 
     fun zoom(scaleFactor: Float) {
