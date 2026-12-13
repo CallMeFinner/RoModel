@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
 import android.util.Log
 import java.io.File
 import java.io.PrintWriter
@@ -13,15 +14,7 @@ import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 
-/**
- * Global crash logger for RoModel.
- *
- * Captures uncaught Kotlin/Java exceptions AND native Vulkan init crash-loop events,
- * writing human-readable `.txt` crash reports to:
- *   Android/data/com.logosforgestudios.romodel/files/crashlogs/romodel_crash_<timestamp>.txt
- * (falling back to internal filesDir/crashlogs if external storage is unavailable),
- * plus a `latest_crash.txt` copy for quick sharing or viewing inside Settings.
- */
+
 object CrashLogger {
 
     private const val TAG = "RoModelCrash"
@@ -29,11 +22,13 @@ object CrashLogger {
     private const val MAX_SAVED_LOGS = 20
 
     private val breadcrumbs = ArrayDeque<String>(MAX_BREADCRUMBS)
+    private val writeLock = Any()
     @Volatile
     private var installed = false
     private var appContext: Context? = null
     private var previousHandler: Thread.UncaughtExceptionHandler? = null
 
+    @Synchronized
     fun install(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
@@ -58,7 +53,7 @@ object CrashLogger {
         log("CrashLogger installed")
     }
 
-    /** Record an in-app breadcrumb (e.g., backend init, keyframe action, file import). */
+
     fun log(message: String) {
         val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
         synchronized(breadcrumbs) {
@@ -67,7 +62,7 @@ object CrashLogger {
         }
     }
 
-    /** Manually save a handled error or native crash report to a `.txt` file. */
+
     fun recordError(context: Context, title: String, throwable: Throwable? = null, details: String? = null): File? {
         return runCatching {
             writeCrashFile(context.applicationContext, title, throwable, details)
@@ -76,7 +71,7 @@ object CrashLogger {
         }.getOrNull()
     }
 
-    /** Called by VulkanSafetyGuard when a previous launch crashed natively during Vulkan init. */
+
     fun recordNativeVulkanCrash(context: Context, reason: String): File? {
         return recordError(
             context = context,
@@ -87,7 +82,11 @@ object CrashLogger {
     }
 
     fun getCrashLogDir(context: Context): File {
-        val external = context.getExternalFilesDir("crashlogs")
+        val external = if (Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) {
+            context.getExternalFilesDir("crashlogs")?.takeIf { it.exists() || it.mkdirs() }?.takeIf { it.canWrite() }
+        } else {
+            null
+        }
         val dir = external ?: File(context.filesDir, "crashlogs")
         if (!dir.exists()) dir.mkdirs()
         return dir
@@ -102,7 +101,13 @@ object CrashLogger {
 
     fun getLatestCrashLog(context: Context): File? {
         val latest = File(getCrashLogDir(context), "latest_crash.txt")
-        return if (latest.exists()) latest else listCrashLogs(context).firstOrNull()
+        return if (latest.exists()) latest else null
+    }
+
+    fun clearLatestCrash(context: Context) {
+        runCatching {
+            File(getCrashLogDir(context), "latest_crash.txt").delete()
+        }
     }
 
     private fun writeCrashFile(
@@ -112,14 +117,16 @@ object CrashLogger {
         extraDetails: String?
     ): File {
         val dir = getCrashLogDir(context)
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US).format(Date())
         val reportFile = File(dir, "romodel_crash_$stamp.txt")
         val latestFile = File(dir, "latest_crash.txt")
 
         val report = buildReport(context, title, throwable, extraDetails)
-        reportFile.writeText(report, Charsets.UTF_8)
-        latestFile.writeText(report, Charsets.UTF_8)
-        pruneOldLogs(dir)
+        synchronized(writeLock) {
+            reportFile.writeText(report, Charsets.UTF_8)
+            latestFile.writeText(report, Charsets.UTF_8)
+            pruneOldLogs(dir)
+        }
         Log.e(TAG, "Saved crash report to ${reportFile.absolutePath}")
         return reportFile
     }

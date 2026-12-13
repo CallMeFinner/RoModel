@@ -14,6 +14,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import com.logosforgestudios.romodel.engine.io.CrashLogger
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -118,7 +127,8 @@ private data class OutlineColorPreset(
 )
 
 private val OUTLINE_COLOR_SWATCHES = listOf(
-    OutlineColorPreset("Blue", 0xFF4DA3FFL),
+    OutlineColorPreset("Orange", 0xFFFF8A2BL),
+    OutlineColorPreset("Blue", 0xFF528BFFL),
     OutlineColorPreset("Cyan", 0xFF22D3EEL),
     OutlineColorPreset("Mint", 0xFF34D399L),
     OutlineColorPreset("Violet", 0xFFA78BFAL),
@@ -137,8 +147,13 @@ fun SettingsScreen(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Full-Screen Top Bar
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+        ) {
+
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 tonalElevation = 2.dp,
@@ -190,19 +205,21 @@ fun SettingsScreen(
                 }
             }
 
-            // Landscape Split: Left Category Navigation Rail (210.dp) | Right Scrollable Detail Pane
-            Row(
+
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                SettingsCategoryRail(
-                    selected = selectedCategory,
-                    onSelect = { selectedCategory = it },
-                    modifier = Modifier
-                        .width(210.dp)
-                        .fillMaxHeight()
-                )
+                val railWidth = (maxWidth * 0.27f).coerceIn(168.dp, 210.dp)
+                Row(modifier = Modifier.fillMaxSize()) {
+                    SettingsCategoryRail(
+                        selected = selectedCategory,
+                        onSelect = { selectedCategory = it },
+                        modifier = Modifier
+                            .width(railWidth)
+                            .fillMaxHeight()
+                    )
 
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
 
@@ -234,6 +251,7 @@ fun SettingsScreen(
 
                         SettingsCategory.SYSTEM_MEMORY -> SystemMemoryPane()
                     }
+                }
                 }
             }
         }
@@ -334,9 +352,6 @@ private fun SettingsCategoryRail(
     }
 }
 
-// ============================================================================
-// 1. VIDEO & GRAPHICS
-// ============================================================================
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -415,7 +430,7 @@ private fun VideoGraphicsPane(
             subtitle = "Configure PBR rendering backend, viewport resolution scale, frame pacing, and global Filament pipeline options."
         )
 
-        // Live Engine Status Banner + 1-Tap Studio Quality Presets
+
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
@@ -507,7 +522,7 @@ private fun VideoGraphicsPane(
             }
         }
 
-        // Graphics Backend
+
         SettingsCard(
             title = "Graphics Backend",
             subtitle = "Select the GPU driver path used by the 3D viewport."
@@ -533,7 +548,7 @@ private fun VideoGraphicsPane(
             }
         }
 
-        // Render Resolution Scale
+
         SettingsCard(
             title = "Render Resolution Scale",
             subtitle = "Live viewport buffer: $scaledW × $scaledH px (Native: ${dm.widthPixels} × ${dm.heightPixels} px)"
@@ -557,7 +572,7 @@ private fun VideoGraphicsPane(
             }
         }
 
-        // Frame Rate Target
+
         SettingsCard(
             title = "Frame Rate Target",
             subtitle = "Cap viewport refresh rate or run unlocked at maximum display Hz."
@@ -577,7 +592,7 @@ private fun VideoGraphicsPane(
             }
         }
 
-        // HDR Color Buffer Quality
+
         SettingsCard(
             title = "HDR Color Buffer Quality",
             subtitle = "Precision of the floating-point HDR render target used for lighting and post-processing."
@@ -597,7 +612,7 @@ private fun VideoGraphicsPane(
             }
         }
 
-        // Shadows
+
         SettingsCard(
             title = "Shadows",
             subtitle = "Configure Filament shadow filtering algorithm and shadow map resolution."
@@ -646,7 +661,7 @@ private fun VideoGraphicsPane(
             }
         }
 
-        // Anti-Aliasing & Post-Pipeline
+
         SettingsCard(
             title = "Anti-Aliasing & Post-Pipeline",
             subtitle = "Control hardware MSAA, post-process anti-aliasing, and temporal dithering."
@@ -695,7 +710,7 @@ private fun VideoGraphicsPane(
             )
         }
 
-        // Ambient Occlusion & Reflections
+
         SettingsCard(
             title = "Ambient Occlusion & Reflections",
             subtitle = "Configure screen-space occlusion quality, reflections, and culling optimizations."
@@ -744,7 +759,7 @@ private fun VideoGraphicsPane(
             )
         }
 
-        // Show Live FPS & Stats Overlay
+
         SettingsToggleCard(
             title = "Show Live FPS & Stats Overlay",
             subtitle = "Display live frame rate, vertex count, and triangle count in the top-left of the viewport.",
@@ -756,9 +771,6 @@ private fun VideoGraphicsPane(
     }
 }
 
-// ============================================================================
-// 2. VIEWPORT & CONTROLS
-// ============================================================================
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -778,7 +790,7 @@ private fun ViewportControlsPane(
             subtitle = "Tune touch sensitivity, selection outline appearance, and floor grid snapping."
         )
 
-        // Sensitivity Card
+
         SettingsCard(
             title = "Touch & Camera Sensitivity",
             subtitle = "Adjust responsiveness of transform gizmos and camera orbiting."
@@ -799,7 +811,7 @@ private fun ViewportControlsPane(
             )
         }
 
-        // Selection Outline Card
+
         SettingsCard(
             title = "Selection Outline",
             subtitle = "Customize the highlight color and thickness around selected 3D objects."
@@ -877,7 +889,7 @@ private fun ViewportControlsPane(
             )
         }
 
-        // Grid & Snapping Card
+
         SettingsCard(
             title = "Grid & Snapping",
             subtitle = "Control floor grid visibility and incremental transform snap precision."
@@ -920,9 +932,6 @@ private fun ViewportControlsPane(
     }
 }
 
-// ============================================================================
-// 3. APPEARANCE & WORKSPACE
-// ============================================================================
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -965,7 +974,7 @@ private fun AppearanceWorkspacePane(
             subtitle = "Customize interface palette, measurement units, autosave cadence, and undo history."
         )
 
-        // Visual 3-Card Theme Selector
+
         SettingsCard(
             title = "Theme & Dynamic Color",
             subtitle = "Choose the visual palette across Project Hub, Studio workspace, and Settings."
@@ -1028,7 +1037,7 @@ private fun AppearanceWorkspacePane(
             }
         }
 
-        // Default Units
+
         SettingsCard(
             title = "Default Units",
             subtitle = "Measurement system applied when creating new 3D scenes."
@@ -1048,7 +1057,7 @@ private fun AppearanceWorkspacePane(
             }
         }
 
-        // Autosave Interval
+
         SettingsCard(
             title = "Autosave Interval",
             subtitle = "Automatically persist active scene edits in the background."
@@ -1068,7 +1077,7 @@ private fun AppearanceWorkspacePane(
             }
         }
 
-        // Undo History Limit
+
         SettingsCard(
             title = "Undo History Limit",
             subtitle = "Maximum number of undoable scene snapshots retained in memory."
@@ -1087,9 +1096,6 @@ private fun AppearanceWorkspacePane(
     }
 }
 
-// ============================================================================
-// 4. SYSTEM & MEMORY
-// ============================================================================
 
 private data class MemorySnapshot(
     val appHeapUsedMb: Float,
@@ -1160,7 +1166,7 @@ private fun SystemMemoryPane() {
             subtitle = "Live app heap usage, device RAM telemetry, native C++17 engine diagnostics, and screen metrics."
         )
 
-        // Memory Consumption Monitor
+
         SettingsCard(
             title = "Memory Consumption Monitor",
             subtitle = if (snapshot.lowMemory) {
@@ -1169,7 +1175,7 @@ private fun SystemMemoryPane() {
                 "Live JVM heap and system RAM utilization (auto-refreshes every 2s)."
             }
         ) {
-            // App Heap Bar
+
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1213,7 +1219,7 @@ private fun SystemMemoryPane() {
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Device RAM Bar
+
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1296,7 +1302,7 @@ private fun SystemMemoryPane() {
             }
         }
 
-        // Native C++17 Core Info
+
         SettingsCard(
             title = "Native C++17 Core",
             subtitle = if (NativeMeshEngine.isNativeLoaded) {
@@ -1320,7 +1326,7 @@ private fun SystemMemoryPane() {
             }
         }
 
-        // Screen Display Metrics
+
         SettingsCard(
             title = "Screen Display Metrics",
             subtitle = "Active display dimensions and pixel density reported by Android."
@@ -1360,12 +1366,98 @@ private fun SystemMemoryPane() {
                 )
             }
         }
+
+        CrashLogsCard()
+        OpenSourceLicensesCard()
     }
 }
 
-// ============================================================================
-// SHARED MATERIAL YOU SETTINGS COMPONENTS
-// ============================================================================
+@Composable
+private fun CrashLogsCard() {
+    val context = LocalContext.current
+    var logVersion by remember { mutableIntStateOf(0) }
+    var showLogDialog by remember { mutableStateOf(false) }
+    val crashLogs = remember(logVersion) {
+        runCatching { CrashLogger.listCrashLogs(context) }.getOrDefault(emptyList())
+    }
+    val latestText = remember(logVersion, showLogDialog) {
+        if (showLogDialog) {
+            runCatching {
+                CrashLogger.getLatestCrashLog(context)?.readText()?.take(16000)
+            }.getOrNull() ?: "No crash logs recorded."
+        } else {
+            ""
+        }
+    }
+
+    SettingsCard(
+        title = "Crash Logs & Diagnostics",
+        subtitle = if (crashLogs.isEmpty()) {
+            "No crashes recorded on this device."
+        } else {
+            "${crashLogs.size} crash log(s) stored locally in app diagnostics."
+        }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilledTonalButton(
+                onClick = { showLogDialog = true },
+                enabled = crashLogs.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("View Latest Log", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        CrashLogger.listCrashLogs(context).forEach { it.delete() }
+                        CrashLogger.clearLatestCrash(context)
+                    }
+                    logVersion++
+                },
+                enabled = crashLogs.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Clear Logs", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+
+    if (showLogDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogDialog = false },
+            title = {
+                Text(
+                    text = "Latest Crash Log",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = latestText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLogDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
 
 @Composable
 private fun SettingsPaneHeader(
@@ -1583,6 +1675,65 @@ private fun SettingsSliderRow(
                 activeTrackColor = MaterialTheme.colorScheme.primary
             ),
             modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun OpenSourceLicensesCard() {
+    val context = LocalContext.current
+    var showDialog by remember { mutableStateOf(false) }
+    val noticesText = remember(showDialog) {
+        if (showDialog) {
+            runCatching {
+                context.assets.open("THIRD_PARTY_NOTICES.md").bufferedReader().use { it.readText() }
+            }.getOrElse { "Third-party license notices could not be loaded." }
+        } else {
+            ""
+        }
+    }
+
+    SettingsCard(
+        title = "Open Source Licenses & Trademarks",
+        subtitle = "Third-party software notices, shader attributions, and trademark disclaimers."
+    ) {
+        FilledTonalButton(
+            onClick = { showDialog = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("View Third-Party Notices")
+        }
+    }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = {
+                Text(
+                    text = "Third-Party Notices & Trademarks",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = noticesText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }) {
+                    Text("Close")
+                }
+            }
         )
     }
 }

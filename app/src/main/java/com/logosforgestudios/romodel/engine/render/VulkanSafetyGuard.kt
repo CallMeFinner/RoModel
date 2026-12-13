@@ -6,19 +6,6 @@ import android.os.Build
 import android.util.Log
 import com.logosforgestudios.romodel.engine.io.CrashLogger
 
-/**
- * Prevents native Vulkan driver crash loops on Android devices with broken/incomplete
- * Vulkan ICDs (common on older Mali, PowerVR, Exynos, and Android < 10 devices).
- *
- * How it works:
- * 1. Pre-flight check: verifies Android API >= 29 (Android 10) and Vulkan 1.1+ hardware level >= 1.
- * 2. Synchronous crash canary: before calling `Engine.create(Engine.Backend.VULKAN)`,
- *    call [beginVulkanInit]. That synchronously commits a flag to SharedPreferences.
- *    Once the first Filament frame renders cleanly, call [markVulkanHealthy].
- * 3. If the Vulkan driver causes a native SIGSEGV/SIGABRT (which Kotlin try/catch cannot intercept),
- *    the canary remains set on next launch — [shouldAllowVulkan] detects it, logs a `.txt` crash
- *    report via [CrashLogger], blacklists Vulkan for this device, and forces OpenGL ES instead.
- */
 object VulkanSafetyGuard {
 
     private const val TAG = "VulkanSafetyGuard"
@@ -27,38 +14,41 @@ object VulkanSafetyGuard {
     private const val KEY_VULKAN_BLACKLISTED = "vulkan_blacklisted"
     private const val KEY_BLACKLIST_REASON = "vulkan_blacklist_reason"
     private const val KEY_BUILD_FINGERPRINT = "last_os_fingerprint"
+    private const val KEY_CONSECUTIVE_CRASHES = "vulkan_consecutive_crashes"
 
     private const val VULKAN_VERSION_1_1 = 0x00401000
+    const val BLACKLIST_CRASH_THRESHOLD = 2
 
     private val KNOWN_UNSTABLE_HARDWARE = listOf(
         "mt65", "mt67", "powervr", "rogue", "mali-t", "mali-4"
     )
 
-    /**
-     * Returns true only if Vulkan is safe to attempt on this device.
-     * Automatically detects prior native crashes and falls back to OpenGL ES.
-     */
+    fun shouldBlacklistForCrashCount(consecutiveCrashes: Int): Boolean =
+        consecutiveCrashes >= BLACKLIST_CRASH_THRESHOLD
+
     fun shouldAllowVulkan(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        // If the user received a system/driver OTA update, give Vulkan a fresh chance
         val savedFingerprint = prefs.getString(KEY_BUILD_FINGERPRINT, null)
         if (savedFingerprint != null && savedFingerprint != Build.FINGERPRINT) {
             prefs.edit()
                 .putBoolean(KEY_VULKAN_BLACKLISTED, false)
                 .putBoolean(KEY_INIT_IN_PROGRESS, false)
+                .putInt(KEY_CONSECUTIVE_CRASHES, 0)
                 .putString(KEY_BUILD_FINGERPRINT, Build.FINGERPRINT)
                 .commit()
         }
 
-        // Detect unfinished Vulkan init from previous launch => native driver crash!
         if (prefs.getBoolean(KEY_INIT_IN_PROGRESS, false)) {
-            val reason = "Previous launch crashed natively during Filament Vulkan initialization on " +
+            val crashes = prefs.getInt(KEY_CONSECUTIVE_CRASHES, 0) + 1
+            val blacklistNow = shouldBlacklistForCrashCount(crashes)
+            val reason = "Previous launch terminated during Filament Vulkan initialization (strike $crashes/$BLACKLIST_CRASH_THRESHOLD) on " +
                 "${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT}, hw=${Build.HARDWARE})."
             Log.e(TAG, reason)
             prefs.edit()
                 .putBoolean(KEY_INIT_IN_PROGRESS, false)
-                .putBoolean(KEY_VULKAN_BLACKLISTED, true)
+                .putInt(KEY_CONSECUTIVE_CRASHES, crashes)
+                .putBoolean(KEY_VULKAN_BLACKLISTED, blacklistNow)
                 .putString(KEY_BLACKLIST_REASON, reason)
                 .putString(KEY_BUILD_FINGERPRINT, Build.FINGERPRINT)
                 .commit()
@@ -72,7 +62,6 @@ object VulkanSafetyGuard {
             return false
         }
 
-        // Pre-flight OS & hardware capability checks
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             CrashLogger.log("Vulkan skipped: Android API ${Build.VERSION.SDK_INT} < 29 (using OpenGL ES)")
             return false
@@ -95,10 +84,6 @@ object VulkanSafetyGuard {
         return true
     }
 
-    /**
-     * MUST be called immediately before `Engine.create(Engine.Backend.VULKAN)`.
-     * Uses `.commit()` synchronously so the flag survives an instant native SIGSEGV.
-     */
     fun beginVulkanInit(context: Context) {
         CrashLogger.log("Attempting Filament Vulkan Engine.create()")
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -108,24 +93,30 @@ object VulkanSafetyGuard {
             .commit()
     }
 
-    /**
-     * Call after the first Vulkan frame renders cleanly (or if Vulkan threw a Kotlin exception
-     * and fell back to OpenGL ES cleanly).
-     */
     fun markVulkanHealthy(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_INIT_IN_PROGRESS, false)) {
-            prefs.edit().putBoolean(KEY_INIT_IN_PROGRESS, false).apply()
+        if (prefs.getBoolean(KEY_INIT_IN_PROGRESS, false) || prefs.getInt(KEY_CONSECUTIVE_CRASHES, 0) > 0) {
+            prefs.edit()
+                .putBoolean(KEY_INIT_IN_PROGRESS, false)
+                .putInt(KEY_CONSECUTIVE_CRASHES, 0)
+                .commit()
             CrashLogger.log("Filament Vulkan initialized cleanly")
         }
     }
 
-    /** Call if Engine.create(VULKAN) throws a caught Kotlin/JNI exception. */
+    fun markGracefulExit(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_INIT_IN_PROGRESS, false)) {
+            prefs.edit().putBoolean(KEY_INIT_IN_PROGRESS, false).commit()
+        }
+    }
+
     fun markVulkanFailed(context: Context, error: Throwable) {
         val reason = "Vulkan Engine.create() threw ${error.javaClass.simpleName}: ${error.message}"
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_INIT_IN_PROGRESS, false)
+            .putInt(KEY_CONSECUTIVE_CRASHES, BLACKLIST_CRASH_THRESHOLD)
             .putBoolean(KEY_VULKAN_BLACKLISTED, true)
             .putString(KEY_BLACKLIST_REASON, reason)
             .putString(KEY_BUILD_FINGERPRINT, Build.FINGERPRINT)
@@ -142,6 +133,7 @@ object VulkanSafetyGuard {
             .edit()
             .putBoolean(KEY_VULKAN_BLACKLISTED, false)
             .putBoolean(KEY_INIT_IN_PROGRESS, false)
+            .putInt(KEY_CONSECUTIVE_CRASHES, 0)
             .remove(KEY_BLACKLIST_REASON)
             .commit()
         CrashLogger.log("Vulkan blacklist manually reset")

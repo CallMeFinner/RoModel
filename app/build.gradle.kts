@@ -9,6 +9,7 @@ plugins {
 android {
     namespace = "com.logosforgestudios.romodel"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.logosforgestudios.romodel"
@@ -109,4 +110,6 @@ dependencies {
     implementation("com.google.android.filament:filament-utils-android:$filamentVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

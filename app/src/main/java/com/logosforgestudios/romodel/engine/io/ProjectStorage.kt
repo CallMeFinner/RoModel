@@ -24,16 +24,31 @@ import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.scene.ThemePreset
 import com.logosforgestudios.romodel.engine.scene.Transform
+import android.util.JsonReader
+import android.util.JsonToken
+import com.logosforgestudios.romodel.engine.scene.EnvironmentPreset
+import com.logosforgestudios.romodel.engine.scene.FilamentAoType
+import com.logosforgestudios.romodel.engine.scene.FilamentBloomBlendMode
+import com.logosforgestudios.romodel.engine.scene.FilamentQuality
+import com.logosforgestudios.romodel.engine.scene.FilamentShadowType
+import com.logosforgestudios.romodel.engine.scene.PostProcessSettings
+import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
 import com.logosforgestudios.romodel.engine.scene.UnitSystem
 import com.logosforgestudios.romodel.engine.scene.VertexWeight
+import com.logosforgestudios.romodel.engine.scene.VfxEmitterRecord
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
-/**
- * Snapshot of real device hardware, storage, and graphics capabilities.
- */
+
 data class HardwareReport(
     val abiList: String,
     val primaryAbi: String,
@@ -45,10 +60,13 @@ data class HardwareReport(
     val nativeEngineOk: Boolean
 )
 
-/**
- * Manages RoModel's on-device workspace filesystem, project persistence (`.romodel` JSON),
- * studio preferences, starter templates, and live hardware inspection.
- */
+
+sealed class ProjectLoadResult {
+    data class Success(val scene: StudioScene) : ProjectLoadResult()
+    object NotFound : ProjectLoadResult()
+    data class Corrupt(val fileName: String, val message: String) : ProjectLoadResult()
+}
+
 object ProjectStorage {
 
     private const val WORKSPACE_DIR_NAME = "romodel_workspace"
@@ -78,9 +96,16 @@ object ProjectStorage {
         return File(projectsDir(context), "$safeId$PROJECT_EXT")
     }
 
-    /**
-     * Queries live Android hardware, memory, storage, and OpenGL diagnostics without any mocked data.
-     */
+    fun resolveProjectFile(context: Context, projectId: String): File? {
+        val safeId = sanitizeId(projectId)
+        val primary = File(projectsDir(context), "$safeId$PROJECT_EXT")
+        if (primary.exists() && primary.isFile) return primary
+        val legacy = File(projectsDir(context), "$safeId.rublend")
+        if (legacy.exists() && legacy.isFile) return legacy
+        return null
+    }
+
+
     fun inspectHardware(
         context: Context,
         glRenderer: String,
@@ -112,10 +137,7 @@ object ProjectStorage {
         )
     }
 
-    /**
-     * Creates all workspace directories, writes a starter workspace manifest if missing,
-     * and seeds a default demo project when the projects directory is empty.
-     */
+
     fun initializeWorkspace(context: Context): Boolean {
         val dirs = listOf(
             workspaceRoot(context),
@@ -245,16 +267,69 @@ object ProjectStorage {
 
         val result = ArrayList<ProjectMetadata>(files.size)
         for (file in files) {
-            try {
-                val root = JSONObject(file.readText(Charsets.UTF_8))
-                val metaObj = root.optJSONObject("metadata") ?: continue
-                result.add(deserializeMetadata(metaObj, fallbackId = file.nameWithoutExtension))
-            } catch (_: Throwable) {
-                // Skip unreadable or corrupted project files without crashing the gallery
+            val meta = readMetadataStreaming(file, fallbackId = file.nameWithoutExtension)
+            if (meta != null) {
+                result.add(meta)
             }
         }
         result.sortByDescending { it.modifiedAtEpochMs }
         return result
+    }
+
+    private fun readMetadataStreaming(file: File, fallbackId: String): ProjectMetadata? {
+        return try {
+            FileInputStream(file).use { fis ->
+                JsonReader(BufferedReader(InputStreamReader(fis, Charsets.UTF_8))).use { reader ->
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) return null
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        val key = reader.nextName()
+                        if (key == "metadata" && reader.peek() == JsonToken.BEGIN_OBJECT) {
+                            val now = System.currentTimeMillis()
+                            var id = fallbackId
+                            var name = "Untitled Scene"
+                            var author = ""
+                            var created = now
+                            var modified = now
+                            var schema = CURRENT_SCHEMA_VERSION
+                            var unit = UnitSystem.METERS
+                            var objCount = 0
+                            reader.beginObject()
+                            while (reader.hasNext()) {
+                                when (reader.nextName()) {
+                                    "id" -> id = reader.nextString().ifBlank { fallbackId }
+                                    "name" -> name = reader.nextString()
+                                    "author" -> author = reader.nextString()
+                                    "createdAtEpochMs" -> created = reader.nextLong()
+                                    "modifiedAtEpochMs" -> modified = reader.nextLong()
+                                    "schemaVersion" -> schema = reader.nextInt()
+                                    "unitSystem" -> unit = parseEnum(reader.nextString(), UnitSystem.METERS)
+                                    "objectCount" -> objCount = reader.nextInt()
+                                    else -> reader.skipValue()
+                                }
+                            }
+                            reader.endObject()
+                            return ProjectMetadata(
+                                id = id,
+                                name = name,
+                                author = author,
+                                createdAtEpochMs = created,
+                                modifiedAtEpochMs = modified,
+                                schemaVersion = schema,
+                                unitSystem = unit,
+                                objectCount = objCount
+                            )
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                    null
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun saveProject(context: Context, scene: StudioScene): ProjectMetadata {
@@ -284,16 +359,29 @@ object ProjectStorage {
         return target
     }
 
-    fun loadProject(context: Context, projectId: String): StudioScene? {
-        val file = projectFile(context, projectId)
-        if (!file.exists() || !file.isFile) return null
+    fun loadProjectDetailed(context: Context, projectId: String): ProjectLoadResult {
+        val file = resolveProjectFile(context, projectId) ?: return ProjectLoadResult.NotFound
+        return loadProjectFromFile(file, fallbackId = sanitizeId(projectId))
+    }
+
+    fun loadProjectFromFile(file: File, fallbackId: String): ProjectLoadResult {
+        if (!file.exists() || !file.isFile) return ProjectLoadResult.NotFound
         return try {
             val root = JSONObject(file.readText(Charsets.UTF_8))
-            deserializeScene(root, fallbackId = sanitizeId(projectId))
-        } catch (_: Throwable) {
-            null
+            ProjectLoadResult.Success(deserializeScene(root, fallbackId = fallbackId))
+        } catch (t: Throwable) {
+            ProjectLoadResult.Corrupt(file.name, t.message ?: t.javaClass.simpleName)
         }
     }
+
+    fun loadProject(context: Context, projectId: String): StudioScene? {
+        return (loadProjectDetailed(context, projectId) as? ProjectLoadResult.Success)?.scene
+    }
+
+    fun serializeSceneToJson(scene: StudioScene): String = serializeScene(scene).toString()
+
+    fun deserializeSceneFromJson(json: String, fallbackId: String): StudioScene =
+        deserializeScene(JSONObject(json), fallbackId = fallbackId)
 
     fun createProjectFromTemplate(
         context: Context,
@@ -325,15 +413,16 @@ object ProjectStorage {
         return scene.copy(metadata = savedMeta)
     }
 
-    fun deleteProject(context: Context, projectId: String) {
-        val file = projectFile(context, projectId)
-        if (file.exists()) {
-            file.delete()
-        }
-        val autosave = File(autosaveDir(context), "${sanitizeId(projectId)}_autosave$PROJECT_EXT")
-        if (autosave.exists()) {
-            autosave.delete()
-        }
+    fun deleteProject(context: Context, projectId: String): Boolean {
+        val safeId = sanitizeId(projectId)
+        val primary = File(projectsDir(context), "$safeId$PROJECT_EXT")
+        val legacy = File(projectsDir(context), "$safeId.rublend")
+        val autosave = File(autosaveDir(context), "${safeId}_autosave$PROJECT_EXT")
+        var ok = true
+        if (primary.exists() && !primary.delete()) ok = false
+        if (legacy.exists() && !legacy.delete()) ok = false
+        if (autosave.exists()) autosave.delete()
+        return ok
     }
 
     fun duplicateProject(context: Context, projectId: String): ProjectMetadata? {
@@ -352,9 +441,6 @@ object ProjectStorage {
         return saveProject(context, duplicated)
     }
 
-    // -------------------------------------------------------------------------
-    // Template builders
-    // -------------------------------------------------------------------------
 
     private fun buildBlankTemplate(metadata: ProjectMetadata): StudioScene {
         val keyLight = SceneNode(
@@ -773,9 +859,6 @@ object ProjectStorage {
         )
     }
 
-    // -------------------------------------------------------------------------
-    // Complete JSON Serialization / Deserialization
-    // -------------------------------------------------------------------------
 
     private fun serializeScene(scene: StudioScene): JSONObject = JSONObject().apply {
         put("format", "romodel_scene")
@@ -784,6 +867,12 @@ object ProjectStorage {
         put("activeClipId", scene.activeClipId ?: JSONObject.NULL)
         put("ambientColor", floatArrayToJson(scene.ambientColor))
         put("backgroundColor", floatArrayToJson(scene.backgroundColor))
+        put("postProcess", serializePostProcess(scene.postProcess))
+        put("vfxEmitters", JSONArray().apply {
+            for (emitter in scene.vfxEmitters) {
+                put(serializeVfxEmitter(emitter))
+            }
+        })
         put("nodes", JSONArray().apply {
             for (node in scene.nodes) {
                 put(serializeNode(node))
@@ -819,9 +908,19 @@ object ProjectStorage {
             }
         }
 
+        val vfxEmitters = ArrayList<VfxEmitterRecord>()
+        val vfxArr = root.optJSONArray("vfxEmitters")
+        if (vfxArr != null) {
+            for (i in 0 until vfxArr.length()) {
+                val obj = vfxArr.optJSONObject(i) ?: continue
+                vfxEmitters.add(deserializeVfxEmitter(obj))
+            }
+        }
+
         val activeClipId = if (root.isNull("activeClipId")) null else root.optString("activeClipId", null)
         val ambientColor = jsonToFloatArray(root.optJSONArray("ambientColor"), floatArrayOf(0.18f, 0.20f, 0.24f))
         val backgroundColor = jsonToFloatArray(root.optJSONArray("backgroundColor"), floatArrayOf(0.11f, 0.12f, 0.15f))
+        val postProcess = root.optJSONObject("postProcess")?.let { deserializePostProcess(it) } ?: PostProcessSettings()
 
         return StudioScene(
             metadata = metadata,
@@ -829,7 +928,216 @@ object ProjectStorage {
             clips = clips,
             activeClipId = activeClipId,
             ambientColor = ambientColor,
-            backgroundColor = backgroundColor
+            backgroundColor = backgroundColor,
+            postProcess = postProcess,
+            vfxEmitters = vfxEmitters
+        )
+    }
+
+    private fun serializeVfxEmitter(e: VfxEmitterRecord): JSONObject = JSONObject().apply {
+        put("id", e.id)
+        put("presetName", e.presetName)
+        put("position", vec3ToJson(e.position))
+        put("attachedNodeId", e.attachedNodeId ?: JSONObject.NULL)
+        put("isPlaying", e.isPlaying)
+    }
+
+    private fun deserializeVfxEmitter(obj: JSONObject): VfxEmitterRecord = VfxEmitterRecord(
+        id = obj.optString("id", UUID.randomUUID().toString()),
+        presetName = obj.optString("presetName", "SPARK"),
+        position = jsonToVec3(obj.optJSONArray("position"), Vec3(0f, 0.5f, 0f)),
+        attachedNodeId = if (obj.isNull("attachedNodeId")) null else obj.optString("attachedNodeId", null),
+        isPlaying = obj.optBoolean("isPlaying", true)
+    )
+
+    private fun serializePostProcess(pp: PostProcessSettings): JSONObject = JSONObject().apply {
+        put("enabled", pp.enabled)
+        put("ambientIntensity", pp.ambientIntensity.toDouble())
+        put("environmentPreset", pp.environmentPreset.name)
+        put("showSkybox", pp.showSkybox)
+        put("toneMapping", pp.toneMapping.name)
+        put("colorGradingQuality", pp.colorGradingQuality.name)
+        put("exposure", pp.exposure.toDouble())
+        put("contrast", pp.contrast.toDouble())
+        put("saturation", pp.saturation.toDouble())
+        put("vibrance", pp.vibrance.toDouble())
+        put("temperature", pp.temperature.toDouble())
+        put("tint", pp.tint.toDouble())
+        put("nightAdaptation", pp.nightAdaptation.toDouble())
+        put("luminanceScaling", pp.luminanceScaling)
+        put("gamutMapping", pp.gamutMapping)
+        put("bloomEnabled", pp.bloomEnabled)
+        put("bloomStrength", pp.bloomStrength.toDouble())
+        put("bloomThreshold", pp.bloomThreshold)
+        put("bloomHighlight", pp.bloomHighlight.toDouble())
+        put("bloomLevels", pp.bloomLevels)
+        put("bloomResolution", pp.bloomResolution)
+        put("bloomQuality", pp.bloomQuality.name)
+        put("bloomBlendMode", pp.bloomBlendMode.name)
+        put("bloomLensFlare", pp.bloomLensFlare)
+        put("bloomStarburst", pp.bloomStarburst)
+        put("bloomChromaticAberration", pp.bloomChromaticAberration.toDouble())
+        put("bloomGhostCount", pp.bloomGhostCount)
+        put("bloomHaloRadius", pp.bloomHaloRadius.toDouble())
+        put("bloomHaloThickness", pp.bloomHaloThickness.toDouble())
+        put("ssaoEnabled", pp.ssaoEnabled)
+        put("aoType", pp.aoType.name)
+        put("ssaoQuality", pp.ssaoQuality.name)
+        put("ssaoLowPassFilter", pp.ssaoLowPassFilter.name)
+        put("ssaoUpsampling", pp.ssaoUpsampling.name)
+        put("ssaoRadius", pp.ssaoRadius.toDouble())
+        put("ssaoIntensity", pp.ssaoIntensity.toDouble())
+        put("ssaoPower", pp.ssaoPower.toDouble())
+        put("ssaoBias", pp.ssaoBias.toDouble())
+        put("ssaoBilateralThreshold", pp.ssaoBilateralThreshold.toDouble())
+        put("ssaoMinHorizonAngleRad", pp.ssaoMinHorizonAngleRad.toDouble())
+        put("ssaoResolution", pp.ssaoResolution.toDouble())
+        put("ssaoBentNormals", pp.ssaoBentNormals)
+        put("ssctEnabled", pp.ssctEnabled)
+        put("ssctIntensity", pp.ssctIntensity.toDouble())
+        put("dofEnabled", pp.dofEnabled)
+        put("dofCocScale", pp.dofCocScale.toDouble())
+        put("dofMaxApertureDiameter", pp.dofMaxApertureDiameter.toDouble())
+        put("dofNativeResolution", pp.dofNativeResolution)
+        put("ssrEnabled", pp.ssrEnabled)
+        put("ssrThickness", pp.ssrThickness.toDouble())
+        put("ssrBias", pp.ssrBias.toDouble())
+        put("ssrMaxDistance", pp.ssrMaxDistance.toDouble())
+        put("ssrStride", pp.ssrStride.toDouble())
+        put("screenSpaceRefraction", pp.screenSpaceRefraction)
+        put("shadowingEnabled", pp.shadowingEnabled)
+        put("shadowType", pp.shadowType.name)
+        put("softShadowPenumbraScale", pp.softShadowPenumbraScale.toDouble())
+        put("softShadowPenumbraRatioScale", pp.softShadowPenumbraRatioScale.toDouble())
+        put("vsmLightBleedReduction", pp.vsmLightBleedReduction.toDouble())
+        put("vsmAnisotropy", pp.vsmAnisotropy)
+        put("vsmMipmapping", pp.vsmMipmapping)
+        put("vsmHighPrecision", pp.vsmHighPrecision)
+        put("vignetteEnabled", pp.vignetteEnabled)
+        put("vignetteStrength", pp.vignetteStrength.toDouble())
+        put("vignetteMidPoint", pp.vignetteMidPoint.toDouble())
+        put("vignetteRoundness", pp.vignetteRoundness.toDouble())
+        put("vignetteFeather", pp.vignetteFeather.toDouble())
+        put("fogEnabled", pp.fogEnabled)
+        put("fogDensity", pp.fogDensity.toDouble())
+        put("fogDistance", pp.fogDistance.toDouble())
+        put("fogCutOffDistance", pp.fogCutOffDistance.toDouble())
+        put("fogHeight", pp.fogHeight.toDouble())
+        put("fogHeightFalloff", pp.fogHeightFalloff.toDouble())
+        put("fogMaxOpacity", pp.fogMaxOpacity.toDouble())
+        put("fogColorFromIbl", pp.fogColorFromIbl)
+        put("fogInScatteringStart", pp.fogInScatteringStart.toDouble())
+        put("fogInScatteringSize", pp.fogInScatteringSize.toDouble())
+        put("fogColor", floatArrayToJson(pp.fogColor))
+        put("fxaaEnabled", pp.fxaaEnabled)
+        put("msaaEnabled", pp.msaaEnabled)
+        put("msaaSampleCount", pp.msaaSampleCount)
+        put("msaaCustomResolve", pp.msaaCustomResolve)
+        put("taaEnabled", pp.taaEnabled)
+        put("taaFeedback", pp.taaFeedback.toDouble())
+        put("taaSharpness", pp.taaSharpness.toDouble())
+        put("taaPreventFlickering", pp.taaPreventFlickering)
+        put("taaHistoryReprojection", pp.taaHistoryReprojection)
+        put("ditheringEnabled", pp.ditheringEnabled)
+        put("guardBandEnabled", pp.guardBandEnabled)
+        put("frustumCullingEnabled", pp.frustumCullingEnabled)
+        put("hdrQuality", pp.hdrQuality.name)
+    }
+
+    private fun deserializePostProcess(obj: JSONObject): PostProcessSettings {
+        val d = PostProcessSettings()
+        return PostProcessSettings(
+            enabled = obj.optBoolean("enabled", d.enabled),
+            ambientIntensity = obj.optDouble("ambientIntensity", d.ambientIntensity.toDouble()).toFloat(),
+            environmentPreset = parseEnum(obj.optString("environmentPreset", null), d.environmentPreset),
+            showSkybox = obj.optBoolean("showSkybox", d.showSkybox),
+            toneMapping = parseEnum(obj.optString("toneMapping", null), d.toneMapping),
+            colorGradingQuality = parseEnum(obj.optString("colorGradingQuality", null), d.colorGradingQuality),
+            exposure = obj.optDouble("exposure", d.exposure.toDouble()).toFloat(),
+            contrast = obj.optDouble("contrast", d.contrast.toDouble()).toFloat(),
+            saturation = obj.optDouble("saturation", d.saturation.toDouble()).toFloat(),
+            vibrance = obj.optDouble("vibrance", d.vibrance.toDouble()).toFloat(),
+            temperature = obj.optDouble("temperature", d.temperature.toDouble()).toFloat(),
+            tint = obj.optDouble("tint", d.tint.toDouble()).toFloat(),
+            nightAdaptation = obj.optDouble("nightAdaptation", d.nightAdaptation.toDouble()).toFloat(),
+            luminanceScaling = obj.optBoolean("luminanceScaling", d.luminanceScaling),
+            gamutMapping = obj.optBoolean("gamutMapping", d.gamutMapping),
+            bloomEnabled = obj.optBoolean("bloomEnabled", d.bloomEnabled),
+            bloomStrength = obj.optDouble("bloomStrength", d.bloomStrength.toDouble()).toFloat(),
+            bloomThreshold = obj.optBoolean("bloomThreshold", d.bloomThreshold),
+            bloomHighlight = obj.optDouble("bloomHighlight", d.bloomHighlight.toDouble()).toFloat(),
+            bloomLevels = obj.optInt("bloomLevels", d.bloomLevels),
+            bloomResolution = obj.optInt("bloomResolution", d.bloomResolution),
+            bloomQuality = parseEnum(obj.optString("bloomQuality", null), d.bloomQuality),
+            bloomBlendMode = parseEnum(obj.optString("bloomBlendMode", null), d.bloomBlendMode),
+            bloomLensFlare = obj.optBoolean("bloomLensFlare", d.bloomLensFlare),
+            bloomStarburst = obj.optBoolean("bloomStarburst", d.bloomStarburst),
+            bloomChromaticAberration = obj.optDouble("bloomChromaticAberration", d.bloomChromaticAberration.toDouble()).toFloat(),
+            bloomGhostCount = obj.optInt("bloomGhostCount", d.bloomGhostCount),
+            bloomHaloRadius = obj.optDouble("bloomHaloRadius", d.bloomHaloRadius.toDouble()).toFloat(),
+            bloomHaloThickness = obj.optDouble("bloomHaloThickness", d.bloomHaloThickness.toDouble()).toFloat(),
+            ssaoEnabled = obj.optBoolean("ssaoEnabled", d.ssaoEnabled),
+            aoType = parseEnum(obj.optString("aoType", null), d.aoType),
+            ssaoQuality = parseEnum(obj.optString("ssaoQuality", null), d.ssaoQuality),
+            ssaoLowPassFilter = parseEnum(obj.optString("ssaoLowPassFilter", null), d.ssaoLowPassFilter),
+            ssaoUpsampling = parseEnum(obj.optString("ssaoUpsampling", null), d.ssaoUpsampling),
+            ssaoRadius = obj.optDouble("ssaoRadius", d.ssaoRadius.toDouble()).toFloat(),
+            ssaoIntensity = obj.optDouble("ssaoIntensity", d.ssaoIntensity.toDouble()).toFloat(),
+            ssaoPower = obj.optDouble("ssaoPower", d.ssaoPower.toDouble()).toFloat(),
+            ssaoBias = obj.optDouble("ssaoBias", d.ssaoBias.toDouble()).toFloat(),
+            ssaoBilateralThreshold = obj.optDouble("ssaoBilateralThreshold", d.ssaoBilateralThreshold.toDouble()).toFloat(),
+            ssaoMinHorizonAngleRad = obj.optDouble("ssaoMinHorizonAngleRad", d.ssaoMinHorizonAngleRad.toDouble()).toFloat(),
+            ssaoResolution = obj.optDouble("ssaoResolution", d.ssaoResolution.toDouble()).toFloat(),
+            ssaoBentNormals = obj.optBoolean("ssaoBentNormals", d.ssaoBentNormals),
+            ssctEnabled = obj.optBoolean("ssctEnabled", d.ssctEnabled),
+            ssctIntensity = obj.optDouble("ssctIntensity", d.ssctIntensity.toDouble()).toFloat(),
+            dofEnabled = obj.optBoolean("dofEnabled", d.dofEnabled),
+            dofCocScale = obj.optDouble("dofCocScale", d.dofCocScale.toDouble()).toFloat(),
+            dofMaxApertureDiameter = obj.optDouble("dofMaxApertureDiameter", d.dofMaxApertureDiameter.toDouble()).toFloat(),
+            dofNativeResolution = obj.optBoolean("dofNativeResolution", d.dofNativeResolution),
+            ssrEnabled = obj.optBoolean("ssrEnabled", d.ssrEnabled),
+            ssrThickness = obj.optDouble("ssrThickness", d.ssrThickness.toDouble()).toFloat(),
+            ssrBias = obj.optDouble("ssrBias", d.ssrBias.toDouble()).toFloat(),
+            ssrMaxDistance = obj.optDouble("ssrMaxDistance", d.ssrMaxDistance.toDouble()).toFloat(),
+            ssrStride = obj.optDouble("ssrStride", d.ssrStride.toDouble()).toFloat(),
+            screenSpaceRefraction = obj.optBoolean("screenSpaceRefraction", d.screenSpaceRefraction),
+            shadowingEnabled = obj.optBoolean("shadowingEnabled", d.shadowingEnabled),
+            shadowType = parseEnum(obj.optString("shadowType", null), d.shadowType),
+            softShadowPenumbraScale = obj.optDouble("softShadowPenumbraScale", d.softShadowPenumbraScale.toDouble()).toFloat(),
+            softShadowPenumbraRatioScale = obj.optDouble("softShadowPenumbraRatioScale", d.softShadowPenumbraRatioScale.toDouble()).toFloat(),
+            vsmLightBleedReduction = obj.optDouble("vsmLightBleedReduction", d.vsmLightBleedReduction.toDouble()).toFloat(),
+            vsmAnisotropy = obj.optInt("vsmAnisotropy", d.vsmAnisotropy),
+            vsmMipmapping = obj.optBoolean("vsmMipmapping", d.vsmMipmapping),
+            vsmHighPrecision = obj.optBoolean("vsmHighPrecision", d.vsmHighPrecision),
+            vignetteEnabled = obj.optBoolean("vignetteEnabled", d.vignetteEnabled),
+            vignetteStrength = obj.optDouble("vignetteStrength", d.vignetteStrength.toDouble()).toFloat(),
+            vignetteMidPoint = obj.optDouble("vignetteMidPoint", d.vignetteMidPoint.toDouble()).toFloat(),
+            vignetteRoundness = obj.optDouble("vignetteRoundness", d.vignetteRoundness.toDouble()).toFloat(),
+            vignetteFeather = obj.optDouble("vignetteFeather", d.vignetteFeather.toDouble()).toFloat(),
+            fogEnabled = obj.optBoolean("fogEnabled", d.fogEnabled),
+            fogDensity = obj.optDouble("fogDensity", d.fogDensity.toDouble()).toFloat(),
+            fogDistance = obj.optDouble("fogDistance", d.fogDistance.toDouble()).toFloat(),
+            fogCutOffDistance = obj.optDouble("fogCutOffDistance", d.fogCutOffDistance.toDouble()).toFloat(),
+            fogHeight = obj.optDouble("fogHeight", d.fogHeight.toDouble()).toFloat(),
+            fogHeightFalloff = obj.optDouble("fogHeightFalloff", d.fogHeightFalloff.toDouble()).toFloat(),
+            fogMaxOpacity = obj.optDouble("fogMaxOpacity", d.fogMaxOpacity.toDouble()).toFloat(),
+            fogColorFromIbl = obj.optBoolean("fogColorFromIbl", d.fogColorFromIbl),
+            fogInScatteringStart = obj.optDouble("fogInScatteringStart", d.fogInScatteringStart.toDouble()).toFloat(),
+            fogInScatteringSize = obj.optDouble("fogInScatteringSize", d.fogInScatteringSize.toDouble()).toFloat(),
+            fogColor = jsonToFloatArray(obj.optJSONArray("fogColor"), d.fogColor),
+            fxaaEnabled = obj.optBoolean("fxaaEnabled", d.fxaaEnabled),
+            msaaEnabled = obj.optBoolean("msaaEnabled", d.msaaEnabled),
+            msaaSampleCount = obj.optInt("msaaSampleCount", d.msaaSampleCount),
+            msaaCustomResolve = obj.optBoolean("msaaCustomResolve", d.msaaCustomResolve),
+            taaEnabled = obj.optBoolean("taaEnabled", d.taaEnabled),
+            taaFeedback = obj.optDouble("taaFeedback", d.taaFeedback.toDouble()).toFloat(),
+            taaSharpness = obj.optDouble("taaSharpness", d.taaSharpness.toDouble()).toFloat(),
+            taaPreventFlickering = obj.optBoolean("taaPreventFlickering", d.taaPreventFlickering),
+            taaHistoryReprojection = obj.optBoolean("taaHistoryReprojection", d.taaHistoryReprojection),
+            ditheringEnabled = obj.optBoolean("ditheringEnabled", d.ditheringEnabled),
+            guardBandEnabled = obj.optBoolean("guardBandEnabled", d.guardBandEnabled),
+            frustumCullingEnabled = obj.optBoolean("frustumCullingEnabled", d.frustumCullingEnabled),
+            hdrQuality = parseEnum(obj.optString("hdrQuality", null), d.hdrQuality)
         )
     }
 
@@ -1155,9 +1463,6 @@ object ProjectStorage {
         )
     }
 
-    // -------------------------------------------------------------------------
-    // JSON & File Utilities
-    // -------------------------------------------------------------------------
 
     private fun vec3ToJson(v: Vec3): JSONArray = JSONArray().apply {
         put(v.x.toDouble())
@@ -1204,24 +1509,44 @@ object ProjectStorage {
         return out
     }
 
-    private fun sanitizeId(raw: String): String {
-        val cleaned = raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        return cleaned.ifBlank { UUID.randomUUID().toString() }
+    fun sanitizeId(raw: String): String {
+        val cleaned = raw.replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_')
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") {
+            UUID.randomUUID().toString()
+        } else {
+            cleaned
+        }
     }
 
-    private fun writeTextAtomically(target: File, content: String) {
+    fun writeTextAtomically(target: File, content: String) {
         val parent = target.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.writeText(content, Charsets.UTF_8)
-        if (target.exists()) {
-            target.delete()
-        }
-        if (!tmp.renameTo(target)) {
-            target.writeText(content, Charsets.UTF_8)
+        val tmp = File(parent, "${target.name}.${UUID.randomUUID()}.tmp")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(content.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                fos.fd.sync()
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        } catch (t: Throwable) {
             tmp.delete()
+            throw t
         }
     }
 

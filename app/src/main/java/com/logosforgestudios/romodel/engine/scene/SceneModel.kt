@@ -82,11 +82,11 @@ enum class EnvironmentPreset {
 
 data class PostProcessSettings(
     val enabled: Boolean = true,
-    // Environment & Sky
+
     val ambientIntensity: Float = 1.0f,
     val environmentPreset: EnvironmentPreset = EnvironmentPreset.STUDIO_NEUTRAL,
-    val showSkybox: Boolean = true,
-    // Color Grading & Tone Mapping
+    val showSkybox: Boolean = false,
+
     val toneMapping: ToneMappingMode = ToneMappingMode.ACES_FILMIC,
     val colorGradingQuality: FilamentQuality = FilamentQuality.MEDIUM,
     val exposure: Float = 1.05f,
@@ -98,7 +98,7 @@ data class PostProcessSettings(
     val nightAdaptation: Float = 0.0f,
     val luminanceScaling: Boolean = false,
     val gamutMapping: Boolean = false,
-    // Bloom & Lens Flare
+
     val bloomEnabled: Boolean = true,
     val bloomStrength: Float = 0.22f,
     val bloomThreshold: Boolean = true,
@@ -113,7 +113,7 @@ data class PostProcessSettings(
     val bloomGhostCount: Int = 4,
     val bloomHaloRadius: Float = 0.4f,
     val bloomHaloThickness: Float = 0.1f,
-    // Ambient Occlusion (SSAO / GTAO + SSCT) — tuned bias/filter defaults prevent flat-face banding
+
     val ssaoEnabled: Boolean = true,
     val aoType: FilamentAoType = FilamentAoType.SAO,
     val ssaoQuality: FilamentQuality = FilamentQuality.MEDIUM,
@@ -129,19 +129,19 @@ data class PostProcessSettings(
     val ssaoBentNormals: Boolean = false,
     val ssctEnabled: Boolean = false,
     val ssctIntensity: Float = 0.8f,
-    // Depth of Field (DOF)
+
     val dofEnabled: Boolean = false,
     val dofCocScale: Float = 1.0f,
     val dofMaxApertureDiameter: Float = 0.01f,
     val dofNativeResolution: Boolean = false,
-    // Screen-Space Reflections (SSR) & Refraction
+
     val ssrEnabled: Boolean = false,
     val ssrThickness: Float = 0.1f,
     val ssrBias: Float = 0.01f,
     val ssrMaxDistance: Float = 6.0f,
     val ssrStride: Float = 2.0f,
     val screenSpaceRefraction: Boolean = true,
-    // Global Filament Shadows
+
     val shadowingEnabled: Boolean = true,
     val shadowType: FilamentShadowType = FilamentShadowType.DPCF,
     val softShadowPenumbraScale: Float = 1.0f,
@@ -150,13 +150,13 @@ data class PostProcessSettings(
     val vsmAnisotropy: Int = 0,
     val vsmMipmapping: Boolean = false,
     val vsmHighPrecision: Boolean = false,
-    // Vignette
-    val vignetteEnabled: Boolean = true,
+
+    val vignetteEnabled: Boolean = false,
     val vignetteStrength: Float = 0.22f,
     val vignetteMidPoint: Float = 0.5f,
     val vignetteRoundness: Float = 0.5f,
     val vignetteFeather: Float = 0.5f,
-    // Fog
+
     val fogEnabled: Boolean = false,
     val fogDensity: Float = 0.18f,
     val fogDistance: Float = 0.5f,
@@ -168,7 +168,7 @@ data class PostProcessSettings(
     val fogInScatteringStart: Float = 0.0f,
     val fogInScatteringSize: Float = -1.0f,
     val fogColor: FloatArray = floatArrayOf(0.45f, 0.52f, 0.64f),
-    // Anti-Aliasing, Dithering & Pipeline
+
     val fxaaEnabled: Boolean = true,
     val msaaEnabled: Boolean = false,
     val msaaSampleCount: Int = 4,
@@ -519,7 +519,7 @@ data class MeshData(
                 return copy(normals = nativeNormals)
             }
         } catch (_: Throwable) {
-            // Fall through to pure-Kotlin area-weighted normal calculation
+
         }
         return copy(normals = computeSmoothNormalsKotlin(vertices, indices))
     }
@@ -759,14 +759,23 @@ data class ProjectMetadata(
     val objectCount: Int = 0
 )
 
+data class VfxEmitterRecord(
+    val id: String,
+    val presetName: String,
+    val position: Vec3 = Vec3(0f, 0.5f, 0f),
+    val attachedNodeId: String? = null,
+    val isPlaying: Boolean = true
+)
+
 data class StudioScene(
     val metadata: ProjectMetadata = ProjectMetadata(),
     val nodes: List<SceneNode> = emptyList(),
     val clips: List<AnimationClip> = emptyList(),
     val activeClipId: String? = null,
     val ambientColor: FloatArray = floatArrayOf(0.18f, 0.20f, 0.24f),
-    val backgroundColor: FloatArray = floatArrayOf(0.11f, 0.12f, 0.15f),
-    val postProcess: PostProcessSettings = PostProcessSettings()
+    val backgroundColor: FloatArray = floatArrayOf(0.157f, 0.165f, 0.180f),
+    val postProcess: PostProcessSettings = PostProcessSettings(),
+    val vfxEmitters: List<VfxEmitterRecord> = emptyList()
 ) {
     fun findNode(id: String): SceneNode? = nodes.firstOrNull { it.id == id }
 
@@ -804,7 +813,8 @@ data class StudioScene(
         activeClipId = activeClipId,
         ambientColor = ambientColor.copyOf(),
         backgroundColor = backgroundColor.copyOf(),
-        postProcess = postProcess.deepCopy()
+        postProcess = postProcess.deepCopy(),
+        vfxEmitters = vfxEmitters.map { it.copy(position = Vec3(it.position.x, it.position.y, it.position.z)) }
     )
 
     override fun equals(other: Any?): Boolean {
@@ -816,7 +826,8 @@ data class StudioScene(
             activeClipId == other.activeClipId &&
             ambientColor.contentEquals(other.ambientColor) &&
             backgroundColor.contentEquals(other.backgroundColor) &&
-            postProcess == other.postProcess
+            postProcess == other.postProcess &&
+            vfxEmitters == other.vfxEmitters
     }
 
     override fun hashCode(): Int {
@@ -827,13 +838,14 @@ data class StudioScene(
         result = 31 * result + ambientColor.contentHashCode()
         result = 31 * result + backgroundColor.contentHashCode()
         result = 31 * result + postProcess.hashCode()
+        result = 31 * result + vfxEmitters.hashCode()
         return result
     }
 }
 
 data class StudioSettings(
     val unitSystem: UnitSystem = UnitSystem.METERS,
-    val themePreset: ThemePreset = ThemePreset.DYNAMIC_MATERIAL_YOU,
+    val themePreset: ThemePreset = ThemePreset.STUDIO_DARK,
     val shadingMode: ShadingMode = ShadingMode.PBR,
     val showGrid: Boolean = true,
     val showAxes: Boolean = true,
@@ -845,17 +857,17 @@ data class StudioSettings(
     val undoHistoryLimit: Int = 50,
     val setupComplete: Boolean = false,
     val renderEngine: RenderEngine = RenderEngine.FILAMENT_AUTO,
-    val targetFps: Int = 0, // 0 = Unlimited (Max Display Refresh Rate)
+    val targetFps: Int = 0,
     val gizmoSensitivity: Float = 1.0f,
     val orbitSensitivity: Float = 1.0f,
-    val outlineColorHex: Long = 0xFF4DA3FFL,
+    val outlineColorHex: Long = 0xFFFF8A2BL,
     val outlineThickness: Float = 1.0f,
     val showStatsOverlay: Boolean = true,
     val renderScale: Float = 1.0f,
     val shadowMapSize: Int = 1024,
     val hdrQuality: FilamentQuality = FilamentQuality.MEDIUM,
     val shadowType: FilamentShadowType = FilamentShadowType.DPCF,
-    val msaaSamples: Int = 0, // 0 = Off, 2 = 2x, 4 = 4x
+    val msaaSamples: Int = 0,
     val taaEnabled: Boolean = false,
     val fxaaEnabled: Boolean = true,
     val ditheringEnabled: Boolean = true,

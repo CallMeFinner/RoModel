@@ -6,6 +6,9 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <cstdint>
+#include <new>
+#include <unordered_map>
 #include <vector>
 
 #ifdef __ANDROID__
@@ -268,7 +271,14 @@ Java_com_logosforgestudios_romodel_nativebridge_NativeMeshEngine_nativeRecompute
     }
 
     const std::size_t vertexCount = static_cast<std::size_t>(vertLen / 3);
-    std::vector<float> normals(static_cast<std::size_t>(vertLen), 0.0f);
+    std::vector<float> normals;
+    try {
+        normals.assign(static_cast<std::size_t>(vertLen), 0.0f);
+    } catch (const std::bad_alloc&) {
+        env->ReleaseFloatArrayElements(verticesArr, verts, JNI_ABORT);
+        env->ReleaseIntArrayElements(indicesArr, indices, JNI_ABORT);
+        return env->NewFloatArray(0);
+    }
 
     // Cross product of triangle edges has magnitude 2 * area, giving exact area weighting.
     for (jsize i = 0; i + 2 < idxLen; i += 3) {
@@ -320,8 +330,11 @@ Java_com_logosforgestudios_romodel_nativebridge_NativeMeshEngine_nativeRecompute
     env->ReleaseFloatArrayElements(verticesArr, verts, JNI_ABORT);
     env->ReleaseIntArrayElements(indicesArr, indices, JNI_ABORT);
 
+    if (env->ExceptionCheck()) {
+        return nullptr;
+    }
     jfloatArray outArr = env->NewFloatArray(vertLen);
-    if (outArr != nullptr) {
+    if (outArr != nullptr && !env->ExceptionCheck()) {
         env->SetFloatArrayRegion(outArr, 0, vertLen, normals.data());
     }
     return outArr;
@@ -447,7 +460,15 @@ Java_com_logosforgestudios_romodel_nativebridge_NativeMeshEngine_nativeApplyScul
     }
 
     const std::size_t vertexCount = static_cast<std::size_t>(vertLen / 3);
-    std::vector<float> result(verts, verts + vertLen);
+    std::vector<float> result;
+    try {
+        result.assign(verts, verts + vertLen);
+    } catch (const std::bad_alloc&) {
+        env->ReleaseFloatArrayElements(verticesArr, verts, JNI_ABORT);
+        env->ReleaseFloatArrayElements(normalsArr, norms, JNI_ABORT);
+        env->ReleaseFloatArrayElements(hitPosArr, hitPtr, JNI_ABORT);
+        return env->NewFloatArray(0);
+    }
 
     if (radius > 1e-6f && std::fabs(strength) > 1e-7f) {
         const romodel::Vec3 hitPos(hitPtr[0], hitPtr[1], hitPtr[2]);
@@ -522,30 +543,57 @@ Java_com_logosforgestudios_romodel_nativebridge_NativeMeshEngine_nativeApplyScul
                 }
 
                 case romodel::kBrushSmooth: {
-                    // Spatial neighborhood relaxation among vertices inside the brush volume.
-                    const float neighborRadius = radius * 0.65f;
+                    const float neighborRadius = std::max(radius * 0.65f, 1e-4f);
                     const float neighborRadiusSq = neighborRadius * neighborRadius;
+                    const float invCell = 1.0f / neighborRadius;
+
+                    auto cellKey = [](int64_t cx, int64_t cy, int64_t cz) -> uint64_t {
+                        return (static_cast<uint64_t>(cx) * 73856093ULL) ^
+                               (static_cast<uint64_t>(cy) * 19349663ULL) ^
+                               (static_cast<uint64_t>(cz) * 83492791ULL);
+                    };
+
+                    std::unordered_map<uint64_t, std::vector<std::size_t>> grid;
+                    grid.reserve(affectedCount);
+                    for (std::size_t i = 0; i < affectedCount; ++i) {
+                        const std::size_t oi = affectedIndices[i] * 3;
+                        const int64_t cx = static_cast<int64_t>(std::floor(verts[oi] * invCell));
+                        const int64_t cy = static_cast<int64_t>(std::floor(verts[oi + 1] * invCell));
+                        const int64_t cz = static_cast<int64_t>(std::floor(verts[oi + 2] * invCell));
+                        grid[cellKey(cx, cy, cz)].push_back(i);
+                    }
 
                     for (std::size_t i = 0; i < affectedCount; ++i) {
                         const std::size_t vi = affectedIndices[i];
                         const std::size_t oi = vi * 3;
                         const romodel::Vec3 pi(verts[oi], verts[oi + 1], verts[oi + 2]);
+                        const int64_t cx = static_cast<int64_t>(std::floor(pi.x * invCell));
+                        const int64_t cy = static_cast<int64_t>(std::floor(pi.y * invCell));
+                        const int64_t cz = static_cast<int64_t>(std::floor(pi.z * invCell));
 
                         romodel::Vec3 avgPos(0.0f, 0.0f, 0.0f);
                         float nWeightSum = 0.0f;
 
-                        for (std::size_t j = 0; j < affectedCount; ++j) {
-                            if (i == j) continue;
-                            const std::size_t oj = affectedIndices[j] * 3;
-                            const romodel::Vec3 pj(verts[oj], verts[oj + 1], verts[oj + 2]);
-                            const float dSq = romodel::lengthSq(pj - pi);
-                            if (dSq < neighborRadiusSq) {
-                                const float nw = romodel::smoothCubicFalloff(
-                                    std::sqrt(dSq),
-                                    neighborRadius
-                                );
-                                avgPos += pj * nw;
-                                nWeightSum += nw;
+                        for (int64_t dx = -1; dx <= 1; ++dx) {
+                            for (int64_t dy = -1; dy <= 1; ++dy) {
+                                for (int64_t dz = -1; dz <= 1; ++dz) {
+                                    auto it = grid.find(cellKey(cx + dx, cy + dy, cz + dz));
+                                    if (it == grid.end()) continue;
+                                    for (const std::size_t j : it->second) {
+                                        if (i == j) continue;
+                                        const std::size_t oj = affectedIndices[j] * 3;
+                                        const romodel::Vec3 pj(verts[oj], verts[oj + 1], verts[oj + 2]);
+                                        const float dSq = romodel::lengthSq(pj - pi);
+                                        if (dSq < neighborRadiusSq) {
+                                            const float nw = romodel::smoothCubicFalloff(
+                                                std::sqrt(dSq),
+                                                neighborRadius
+                                            );
+                                            avgPos += pj * nw;
+                                            nWeightSum += nw;
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -616,8 +664,11 @@ Java_com_logosforgestudios_romodel_nativebridge_NativeMeshEngine_nativeApplyScul
     env->ReleaseFloatArrayElements(normalsArr, norms, JNI_ABORT);
     env->ReleaseFloatArrayElements(hitPosArr, hitPtr, JNI_ABORT);
 
+    if (env->ExceptionCheck()) {
+        return nullptr;
+    }
     jfloatArray outArr = env->NewFloatArray(vertLen);
-    if (outArr != nullptr) {
+    if (outArr != nullptr && !env->ExceptionCheck()) {
         env->SetFloatArrayRegion(outArr, 0, vertLen, result.data());
     }
     return outArr;

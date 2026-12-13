@@ -9,47 +9,47 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
-/**
- * Custom pro-grade 3D studio & graphics API vector icons for RoModel.
- */
+
 object RoModelIcons {
 
-    /** Stylized Vulkan V emblem with sweeping arc accent. */
+
     val Vulkan: ImageVector by lazy {
         ImageVector.Builder(
-            name = "Vulkan",
+            name = "GpuAccel",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
-            // Sweeping arc behind the V
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.6f,
-                strokeLineCap = StrokeCap.Round
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(3.0f, 9.5f)
-                curveTo(6.5f, 4.2f, 15.8f, 3.2f, 20.8f, 6.2f)
-            }
-            // Crisp angled Vulkan V stroke
-            path(
-                fill = SolidColor(Color.Black),
-                pathFillType = PathFillType.NonZero
-            ) {
-                moveTo(5.2f, 7.2f)
-                lineTo(8.7f, 7.2f)
-                lineTo(12.2f, 16.4f)
-                lineTo(16.0f, 7.2f)
-                lineTo(19.3f, 7.2f)
-                lineTo(13.6f, 20.0f)
-                lineTo(10.6f, 20.0f)
+                moveTo(6f, 6f)
+                lineTo(18f, 6f)
+                lineTo(18f, 18f)
+                lineTo(6f, 18f)
                 close()
+                moveTo(9.5f, 9.5f)
+                lineTo(14.5f, 9.5f)
+                lineTo(14.5f, 14.5f)
+                lineTo(9.5f, 14.5f)
+                close()
+                moveTo(9f, 2.5f); lineTo(9f, 6f)
+                moveTo(15f, 2.5f); lineTo(15f, 6f)
+                moveTo(9f, 18f); lineTo(9f, 21.5f)
+                moveTo(15f, 18f); lineTo(15f, 21.5f)
+                moveTo(2.5f, 9f); lineTo(6f, 9f)
+                moveTo(2.5f, 15f); lineTo(6f, 15f)
+                moveTo(18f, 9f); lineTo(21.5f, 9f)
+                moveTo(18f, 15f); lineTo(21.5f, 15f)
             }
         }.build()
     }
 
-    /** Geometric wireframe octahedron/prism representing OpenGL ES. */
+
     val OpenGlEs: ImageVector by lazy {
         ImageVector.Builder(
             name = "OpenGlEs",
@@ -85,7 +85,7 @@ object RoModelIcons {
         }.build()
     }
 
-    /** Auto GPU / Filament hybrid chip icon. */
+
     val AutoGpu: ImageVector by lazy {
         ImageVector.Builder(
             name = "AutoGpu",
@@ -133,7 +133,7 @@ object RoModelIcons {
         }.build()
     }
 
-    /** Shadow map icon: lit cube casting a grounded angled shadow. */
+
     val ShadowMap: ImageVector by lazy {
         ImageVector.Builder(
             name = "ShadowMap",
@@ -142,7 +142,7 @@ object RoModelIcons {
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
-            // Cast shadow polygon on floor
+
             path(fill = SolidColor(Color.Black.copy(alpha = 0.45f))) {
                 moveTo(10f, 15f)
                 lineTo(21f, 15f)
@@ -150,7 +150,7 @@ object RoModelIcons {
                 lineTo(7f, 20.5f)
                 close()
             }
-            // Lit cube
+
             path(
                 stroke = SolidColor(Color.Black),
                 strokeLineWidth = 1.8f,
@@ -162,7 +162,7 @@ object RoModelIcons {
                 horizontalLineTo(4f)
                 close()
             }
-            // Sun ray hint top-left
+
             path(
                 stroke = SolidColor(Color.Black),
                 strokeLineWidth = 1.6f,
@@ -174,7 +174,7 @@ object RoModelIcons {
         }.build()
     }
 
-    /** Resolution scale frame with corner brackets. */
+
     val Resolution: ImageVector by lazy {
         ImageVector.Builder(
             name = "Resolution",
@@ -198,7 +198,7 @@ object RoModelIcons {
         }.build()
     }
 
-    /** Memory / RAM stick with contact pins. */
+
     val RamChip: ImageVector by lazy {
         ImageVector.Builder(
             name = "RamChip",
@@ -232,7 +232,7 @@ object RoModelIcons {
         }.build()
     }
 
-    /** Crisp 3D Move 4-way gizmo arrows. */
+
     val GizmoMove: ImageVector by lazy {
         ImageVector.Builder(
             name = "GizmoMove",
@@ -257,7 +257,7 @@ object RoModelIcons {
         }.build()
     }
 
-    /** Crisp 3D Rotate dual-ring gizmo. */
+
     val GizmoRotate: ImageVector by lazy {
         ImageVector.Builder(
             name = "GizmoRotate",
@@ -285,7 +285,7 @@ object RoModelIcons {
         }.build()
     }
 
-    /** Crisp 3D Scale corner-expand gizmo. */
+
     val GizmoScale: ImageVector by lazy {
         ImageVector.Builder(
             name = "GizmoScale",
@@ -307,7 +307,7 @@ object RoModelIcons {
         }.build()
     }
 
-    /** U-shaped snap magnet icon. */
+
     val MagnetSnap: ImageVector by lazy {
         ImageVector.Builder(
             name = "MagnetSnap",

@@ -33,14 +33,14 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.atan
+import kotlin.math.min
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 private const val DEG_TO_RAD = (PI / 180.0).toFloat()
 
-/**
- * Interactive 3D orbital studio camera with spherical orbit, screen-space pan,
- * Roblox-style joystick movement, logarithmic pinch zoom, AABB framing, and exact ray unprojection.
- */
+
 class OrbitCamera(
     var target: Vec3 = Vec3.ZERO,
     var distance: Float = 8.5f,
@@ -68,9 +68,7 @@ class OrbitCamera(
         return Mat4.perspective(fovDeg * DEG_TO_RAD, safeAspect, nearPlane, farPlane)
     }
 
-    /**
-     * Converts screen pixel coordinates (top-left origin) into a normalized world-space [Ray].
-     */
+
     fun screenToRay(x: Float, y: Float, width: Int, height: Int): Ray {
         if (width <= 0 || height <= 0) {
             return Ray(getEyePosition(), (target - getEyePosition()).normalized())
@@ -95,11 +93,13 @@ class OrbitCamera(
     }
 
     fun orbit(dx: Float, dy: Float) {
+        if (!dx.isFinite() || !dy.isFinite()) return
         yawDeg = (yawDeg - dx * 0.35f) % 360f
         pitchDeg = (pitchDeg + dy * 0.35f).coerceIn(-88f, 88f)
     }
 
     fun pan(dx: Float, dy: Float) {
+        if (!dx.isFinite() || !dy.isFinite()) return
         val eye = getEyePosition()
         val forward = (target - eye).normalized()
         var right = forward.cross(Vec3.UP).normalized()
@@ -108,16 +108,12 @@ class OrbitCamera(
         }
         val up = right.cross(forward).normalized()
         val panSpeed = distance * 0.0016f
-        target = target - (right * (dx * panSpeed)) + (up * (dy * panSpeed))
+        val next = target - (right * (dx * panSpeed)) + (up * (dy * panSpeed))
+        if (next.x.isFinite() && next.y.isFinite() && next.z.isFinite()) {
+            target = next
+        }
     }
 
-    /**
-     * Moves the camera smoothly in world space relative to the current camera yaw,
-     * matching Roblox thumbstick controls:
-     * - [forward]: +1 = forward (where camera faces), -1 = backward
-     * - [strafe]:  +1 = right, -1 = left
-     * - [vertical]: +1 = up (+Y), -1 = down (-Y)
-     */
     fun moveByJoystick(
         forward: Float,
         strafe: Float,
@@ -125,7 +121,9 @@ class OrbitCamera(
         dtSec: Float,
         baseSpeed: Float = 6.5f
     ) {
-        if (dtSec <= 0f) return
+        if (!forward.isFinite() || !strafe.isFinite() || !vertical.isFinite() ||
+            !dtSec.isFinite() || !baseSpeed.isFinite() || dtSec <= 0f
+        ) return
         val yawRad = yawDeg * DEG_TO_RAD
         val fwdX = -sin(yawRad)
         val fwdZ = -cos(yawRad)
@@ -134,23 +132,32 @@ class OrbitCamera(
 
         val distanceScale = (distance * 0.65f).coerceIn(2.5f, 36.0f)
         val step = baseSpeed * (distanceScale / 6.5f) * dtSec
-        target = Vec3(
+        val next = Vec3(
             x = target.x + (fwdX * forward + rightX * strafe) * step,
             y = target.y + vertical * step,
             z = target.z + (fwdZ * forward + rightZ * strafe) * step
         )
+        if (next.x.isFinite() && next.y.isFinite() && next.z.isFinite()) {
+            target = next
+        }
     }
 
     fun zoom(scaleFactor: Float) {
+        if (!scaleFactor.isFinite() || scaleFactor <= 0f) return
         val clamped = scaleFactor.coerceIn(0.25f, 4.0f)
         distance = (distance / clamped).coerceIn(0.75f, 150f)
     }
 
-    fun frameAABB(aabb: AABB) {
+    fun frameAABB(aabb: AABB, aspect: Float = 1.6f) {
         val center = aabb.center
+        if (!center.x.isFinite() || !center.y.isFinite() || !center.z.isFinite()) return
         val radius = max(aabb.extents.length(), 0.5f)
-        val halfFovRad = (fovDeg * 0.5f) * DEG_TO_RAD
-        val fitDist = (radius / max(sin(halfFovRad), 0.15f)) * 1.35f
+        if (!radius.isFinite()) return
+        val safeAspect = if (aspect.isFinite() && aspect > 0.1f) aspect else 1.6f
+        val halfVFovRad = (fovDeg * 0.5f) * DEG_TO_RAD
+        val halfHFovRad = atan(tan(halfVFovRad) * safeAspect)
+        val limitingHalfFov = min(halfVFovRad, halfHFovRad)
+        val fitDist = (radius / max(sin(limitingHalfFov), 0.15f)) * 1.35f
         target = center
         distance = fitDist.coerceIn(1.5f, 90f)
     }
@@ -164,18 +171,13 @@ class OrbitCamera(
     }
 
     fun setPresetView(yaw: Float, pitch: Float) {
+        if (!yaw.isFinite() || !pitch.isFinite()) return
         yawDeg = yaw
         pitchDeg = pitch.coerceIn(-88f, 88f)
     }
 }
 
-/**
- * OpenGL ES 3.0 3D Viewport Renderer for RoModel Studio.
- * Renders infinite studio floor grid, multi-light Cook-Torrance PBR/Solid/Wireframe/Matcap/X-Ray
- * meshes with live post-processing, crisp inverted-hull blue selection outline, Edit Mode vertex
- * overlays, Bone pyramids, interactive 3D Transform Gizmos, raycast picking, and offscreen PNG
- * framebuffer capture.
- */
+
 class ViewportRenderer(
     val onGpuInfoReady: (renderer: String, version: String) -> Unit = { _, _ -> },
     onFpsUpdate: ((Int) -> Unit)? = null
@@ -194,7 +196,7 @@ class ViewportRenderer(
     @Volatile
     var onFpsUpdate: ((Int) -> Unit)? = onFpsUpdate
 
-    // Thread-safe state shared between UI/Compose thread and GL render thread
+
     private val sceneRef = AtomicReference<StudioScene?>(null)
     private val pendingCaptureRef = AtomicReference<((Bitmap) -> Unit)?>(null)
 
@@ -236,13 +238,13 @@ class ViewportRenderer(
     var viewportHeight: Int = 1
         private set
 
-    // Shader programs
+
     private var pbrProgram: Int = 0
     private var outlineProgram: Int = 0
     private var gridProgram: Int = 0
     private var gizmoProgram: Int = 0
 
-    // Cached PBR uniform locations
+
     private var pbrUModel = -1
     private var pbrUView = -1
     private var pbrUProj = -1
@@ -259,7 +261,7 @@ class ViewportRenderer(
     private var pbrUHasTexture = -1
     private var pbrUOutlineColor = -1
 
-    // Multi-light uniforms
+
     private var pbrULightCount = -1
     private val pbrULightType = IntArray(MAX_LIGHTS) { -1 }
     private val pbrULightPos = IntArray(MAX_LIGHTS) { -1 }
@@ -268,7 +270,7 @@ class ViewportRenderer(
     private val pbrULightRange = IntArray(MAX_LIGHTS) { -1 }
     private val pbrULightSpotCos = IntArray(MAX_LIGHTS) { -1 }
 
-    // Post-process & environment uniforms
+
     private var pbrUPostEnabled = -1
     private var pbrUToneMapping = -1
     private var pbrUExposure = -1
@@ -286,7 +288,7 @@ class ViewportRenderer(
     private var pbrUEnvGroundColor = -1
     private var pbrUViewportSize = -1
 
-    // Cached Outline uniform locations
+
     private var outlineUModel = -1
     private var outlineUView = -1
     private var outlineUProj = -1
@@ -295,14 +297,14 @@ class ViewportRenderer(
     private var outlineUThickness = -1
     private var outlineUColor = -1
 
-    // Cached Grid uniform locations
+
     private var gridUView = -1
     private var gridUProj = -1
     private var gridUCameraPos = -1
     private var gridUGridScale = -1
     private var gridUFadeDistance = -1
 
-    // Cached Gizmo uniform locations
+
     private var gizmoUModel = -1
     private var gizmoUView = -1
     private var gizmoUProj = -1
@@ -310,7 +312,7 @@ class ViewportRenderer(
     private var gizmoUPointSize = -1
     private var gizmoUIsPoint = -1
 
-    // Static GL geometry handles
+
     private var gridVao = 0
     private var gridVbo = 0
 
@@ -329,7 +331,7 @@ class ViewportRenderer(
     private var boneVbo = 0
     private var boneVertexCount = 0
 
-    // Per-node GPU mesh cache (GL thread only)
+
     private class GpuMeshBuffers(
         var vao: Int,
         var posVbo: Int,
@@ -345,33 +347,25 @@ class ViewportRenderer(
 
     private val meshCache = HashMap<String, GpuMeshBuffers>()
 
-    // FPS tracking (unlocked, reports every ~400ms)
+
     private var frameCount = 0
     private var lastFpsTimestampNs = 0L
 
-    /**
-     * Thread-safe scene update from ViewModel / UI thread.
-     */
+
     fun updateScene(scene: StudioScene) {
         sceneRef.set(scene)
     }
 
-    /**
-     * Updates viewport pixel dimensions (also used by Filament host to keep picking in sync).
-     */
+
     fun updateViewportSize(width: Int, height: Int) {
         viewportWidth = max(width, 1)
         viewportHeight = max(height, 1)
     }
 
-    /**
-     * Returns the latest published [StudioScene] snapshot.
-     */
+
     fun getCurrentScene(): StudioScene? = sceneRef.get()
 
-    /**
-     * Requests a clean upright PNG-ready [Bitmap] capture of the viewport on the next GL frame.
-     */
+
     fun requestRenderPng(onComplete: (Bitmap) -> Unit) {
         pendingCaptureRef.set(onComplete)
     }
@@ -382,7 +376,7 @@ class ViewportRenderer(
         GLES30.glDepthFunc(GLES30.GL_LEQUAL)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
 
-        // Reset stale GPU caches if context was recreated
+
         meshCache.clear()
 
         pbrProgram = GlShaders.compileProgram(GlShaders.PBR_VERT, GlShaders.PBR_FRAG)
@@ -443,7 +437,7 @@ class ViewportRenderer(
             }
         }
 
-        // Fulfill pending offscreen framebuffer capture
+
         pendingCaptureRef.getAndSet(null)?.let { callback ->
             captureFramebufferBitmap()?.let(callback)
         }
@@ -451,9 +445,6 @@ class ViewportRenderer(
         updateFpsCounter()
     }
 
-    // -------------------------------------------------------------------------
-    // Scene & Mesh Rendering
-    // -------------------------------------------------------------------------
 
     private fun renderSceneMeshes(
         scene: StudioScene,
@@ -549,7 +540,7 @@ class ViewportRenderer(
             }
         }
 
-        // Inverted-hull silhouette selection outline pass ONLY for the selected mesh node
+
         if (selectedMeshNode != null && selectedMeshGpu != null && selectedModel != null && selectedNormalMat3 != null && outlineProgram != 0) {
             renderSelectionOutlinePass(
                 gpu = selectedMeshGpu,
@@ -566,7 +557,7 @@ class ViewportRenderer(
         GLES30.glDepthMask(true)
         GLES30.glDisable(GLES30.GL_BLEND)
 
-        // Evict deleted meshes from GPU memory
+
         val iter = meshCache.entries.iterator()
         while (iter.hasNext()) {
             val entry = iter.next()
@@ -615,7 +606,7 @@ class ViewportRenderer(
         var count = 0
 
         if (visibleLights.isEmpty()) {
-            // Balanced 3-point studio fallback lighting when no light nodes exist
+
             uploadSingleLight(
                 idx = 0,
                 type = 0,
@@ -654,7 +645,7 @@ class ViewportRenderer(
                 val world = computeWorldMatrix(node, scene)
                 val worldPos = Vec3(world.m[12], world.m[13], world.m[14])
 
-                // Light shines along local -Z (or toward origin for directional if unrotated)
+
                 val rawForward = world.transformDir(Vec3(0f, 0f, -1f))
                 val lightDir = when {
                     ld.kind == LightKind.DIRECTIONAL &&
@@ -871,23 +862,23 @@ class ViewportRenderer(
         GLES30.glUniform1f(gizmoUPointSize, 1.0f)
         GLES30.glUniform1i(gizmoUIsPoint, 0)
 
-        // Gizmos always render cleanly on top of scene geometry
+
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glLineWidth(5.5f)
 
         val baseTranslate = Mat4.translation(origin)
         val uniformScale = Mat4.scale(gizmoScale, gizmoScale, gizmoScale)
 
-        // Axis orientations: default geometry is along +Y (or XZ ring for Y rotation)
+
         val rotX = Mat4.rotationZ((-PI / 2.0).toFloat())
         val rotY = Mat4.identity()
         val rotZ = Mat4.rotationX((PI / 2.0).toFloat())
         val axisRotations = arrayOf(rotX, rotY, rotZ)
 
         val axisColors = arrayOf(
-            floatArrayOf(0.95f, 0.24f, 0.24f, 1.0f), // X Red
-            floatArrayOf(0.24f, 0.88f, 0.34f, 1.0f), // Y Green
-            floatArrayOf(0.24f, 0.54f, 0.98f, 1.0f)  // Z Blue
+            floatArrayOf(0.95f, 0.24f, 0.24f, 1.0f),
+            floatArrayOf(0.24f, 0.88f, 0.34f, 1.0f),
+            floatArrayOf(0.24f, 0.54f, 0.98f, 1.0f)
         )
         val highlightColor = floatArrayOf(1.0f, 0.92f, 0.24f, 1.0f)
 
@@ -923,14 +914,7 @@ class ViewportRenderer(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
 
-    // -------------------------------------------------------------------------
-    // Real 3D Picking (Objects, Gizmo Axes, Sculpt Surface Hits)
-    // -------------------------------------------------------------------------
 
-    /**
-     * Casts a 3D ray through screen coordinates ([x], [y]) and returns the closest
-     * intersected visible node ID, or null if nothing was hit.
-     */
     fun pickNodeAt(x: Float, y: Float): String? {
         val scene = sceneRef.get() ?: return null
         val worldRay = camera.screenToRay(x, y, viewportWidth, viewportHeight)
@@ -971,7 +955,7 @@ class ViewportRenderer(
                     }
                 }
             } else {
-                // Non-mesh node (Bone, Light, Camera, Empty): test bounding sphere
+
                 val nodePos = computeWorldPosition(node, scene)
                 val radius = if (node.type == NodeType.BONE) (node.bone?.length ?: 0.5f) * 0.55f else 0.55f
                 val hitDist = intersectRaySphere(worldRay, nodePos, radius.coerceAtLeast(0.3f))
@@ -984,10 +968,7 @@ class ViewportRenderer(
         return bestNodeId
     }
 
-    /**
-     * Tests whether screen coordinates ([x], [y]) hit the active 3D Transform Gizmo on the
-     * currently selected node. Returns `0` for X, `1` for Y, `2` for Z, or `-1` for none.
-     */
+
     fun pickGizmoAxisAt(x: Float, y: Float): Int {
         val scene = sceneRef.get() ?: return -1
         if (gizmoTool == GizmoTool.SELECT || interactionMode == InteractionMode.SCULPT) return -1
@@ -1004,7 +985,7 @@ class ViewportRenderer(
         var bestMetric = Float.MAX_VALUE
 
         if (gizmoTool == GizmoTool.ROTATE) {
-            // ROTATE rings: intersect ray with each axis plane and measure radial distance to ring
+
             val ringRadius = scale
             val tolerance = scale * 0.24f
             for (i in 0..2) {
@@ -1021,7 +1002,7 @@ class ViewportRenderer(
                 }
             }
         } else {
-            // MOVE / SCALE arrows: closest distance between camera ray and each axis segment [0, 1.28 * scale]
+
             val axisLength = scale * 1.28f
             val tolerance = scale * 0.22f
             for (i in 0..2) {
@@ -1036,10 +1017,7 @@ class ViewportRenderer(
         return bestAxis
     }
 
-    /**
-     * Casts a ray against a specific mesh node and returns the exact world-space surface
-     * hit position for real-time sculpting, or null if the ray misses the mesh.
-     */
+
     fun pickMeshHit(nodeId: String, x: Float, y: Float): Vec3? {
         val scene = sceneRef.get() ?: return null
         val node = scene.findNode(nodeId) ?: return null
@@ -1073,10 +1051,7 @@ class ViewportRenderer(
         return worldMat.transformPoint(localHit)
     }
 
-    /**
-     * Converts a 2D screen drag delta ([dx], [dy]) into a calibrated, clamped signed
-     * world-space scalar delta projected onto the specified gizmo axis (`0=X, 1=Y, 2=Z`).
-     */
+
     fun computeAxisDragDelta(axis: Int, dx: Float, dy: Float): Float {
         if (axis !in 0..2 || viewportWidth <= 0 || viewportHeight <= 0) return 0f
         val scene = sceneRef.get() ?: return 0f
@@ -1105,9 +1080,6 @@ class ViewportRenderer(
         return (projPixels * worldPerPixel).coerceIn(-0.28f, 0.28f)
     }
 
-    // -------------------------------------------------------------------------
-    // Offscreen PNG Framebuffer Readback
-    // -------------------------------------------------------------------------
 
     private fun captureFramebufferBitmap(): Bitmap? {
         val w = viewportWidth
@@ -1124,7 +1096,7 @@ class ViewportRenderer(
             pixelBuffer.rewind()
             pixelBuffer.get(rawBytes)
 
-            // Flip vertically (OpenGL bottom-left origin -> Android top-left origin) and pack ARGB
+
             val argb = IntArray(w * h)
             for (y in 0 until h) {
                 val srcRow = (h - 1 - y) * w * 4
@@ -1145,9 +1117,6 @@ class ViewportRenderer(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // GPU Buffer Management & Static Geometry Generation
-    // -------------------------------------------------------------------------
 
     private fun getOrUploadMesh(nodeId: String, mesh: MeshData): GpuMeshBuffers {
         val sig = computeMeshSignature(mesh)
@@ -1179,7 +1148,7 @@ class ViewportRenderer(
 
         GLES30.glBindVertexArray(vao)
 
-        // Position attribute (location = 0)
+
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, posVbo)
         GLES30.glBufferData(
             GLES30.GL_ARRAY_BUFFER,
@@ -1190,7 +1159,7 @@ class ViewportRenderer(
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, 0)
 
-        // Normal attribute (location = 1)
+
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, normVbo)
         GLES30.glBufferData(
             GLES30.GL_ARRAY_BUFFER,
@@ -1201,7 +1170,7 @@ class ViewportRenderer(
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 0, 0)
 
-        // UV attribute (location = 2)
+
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, uvVbo)
         GLES30.glBufferData(
             GLES30.GL_ARRAY_BUFFER,
@@ -1212,7 +1181,7 @@ class ViewportRenderer(
         GLES30.glEnableVertexAttribArray(2)
         GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, 0, 0)
 
-        // Wireframe line index buffer
+
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, wireEbo)
         GLES30.glBufferData(
             GLES30.GL_ELEMENT_ARRAY_BUFFER,
@@ -1221,7 +1190,7 @@ class ViewportRenderer(
             GLES30.GL_STATIC_DRAW
         )
 
-        // Triangle index buffer (left bound to VAO as default EBO)
+
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ebo)
         GLES30.glBufferData(
             GLES30.GL_ELEMENT_ARRAY_BUFFER,
@@ -1264,7 +1233,7 @@ class ViewportRenderer(
 
     private fun computeMeshSignature(mesh: MeshData): Int {
         var h = mesh.vertices.size * 31 + mesh.indices.size
-        // Sample distributed vertices so sculpt/edit mutations trigger immediate GPU re-upload
+
         val step = max(1, mesh.vertices.size / 32)
         var i = 0
         while (i < mesh.vertices.size) {
@@ -1307,13 +1276,13 @@ class ViewportRenderer(
     }
 
     private fun initGizmoGeometry() {
-        // 1. Axis shaft along +Y from 0.0 to 1.0
+
         val shaft = floatArrayOf(0f, 0f, 0f, 0f, 1.0f, 0f)
         val (sVao, sVbo) = uploadSimplePositionVao(shaft)
         shaftVao = sVao
         shaftVbo = sVbo
 
-        // 2. Cone arrowhead at y = 0.98..1.28 along +Y
+
         val coneSegments = 16
         val coneRadius = 0.085f
         val coneBaseY = 0.98f
@@ -1328,12 +1297,12 @@ class ViewportRenderer(
             val x1 = cos(a1) * coneRadius
             val z1 = sin(a1) * coneRadius
 
-            // Side triangle
+
             coneVerts[cIdx++] = 0f; coneVerts[cIdx++] = coneTipY; coneVerts[cIdx++] = 0f
             coneVerts[cIdx++] = x0; coneVerts[cIdx++] = coneBaseY; coneVerts[cIdx++] = z0
             coneVerts[cIdx++] = x1; coneVerts[cIdx++] = coneBaseY; coneVerts[cIdx++] = z1
 
-            // Base cap triangle
+
             coneVerts[cIdx++] = 0f; coneVerts[cIdx++] = coneBaseY; coneVerts[cIdx++] = 0f
             coneVerts[cIdx++] = x1; coneVerts[cIdx++] = coneBaseY; coneVerts[cIdx++] = z1
             coneVerts[cIdx++] = x0; coneVerts[cIdx++] = coneBaseY; coneVerts[cIdx++] = z0
@@ -1343,7 +1312,7 @@ class ViewportRenderer(
         coneVao = coVao
         coneVbo = coVbo
 
-        // 3. Scale handle cube centered at (0, 1.08, 0)
+
         val hs = 0.09f
         val cy = 1.08f
         val cubeVerts = buildBoxTriangles(-hs, cy - hs, -hs, hs, cy + hs, hs)
@@ -1352,7 +1321,7 @@ class ViewportRenderer(
         cubeVao = cuVao
         cubeVbo = cuVbo
 
-        // 4. Rotation ring in XZ plane (radius 1.0)
+
         val ringSegments = 64
         val ringVerts = FloatArray(ringSegments * 3)
         for (i in 0 until ringSegments) {
@@ -1366,7 +1335,7 @@ class ViewportRenderer(
         ringVao = rVao
         ringVbo = rVbo
 
-        // 5. Octahedral bone pyramid along +Y (unit length 1.0, widest at y = 0.18)
+
         val w = 0.12f
         val midY = 0.18f
         val p0 = floatArrayOf(0f, 0f, 0f)
@@ -1376,12 +1345,12 @@ class ViewportRenderer(
         val m2 = floatArrayOf(w, midY, w)
         val m3 = floatArrayOf(-w, midY, w)
         val boneVerts = floatArrayOf(
-            // Lower pyramid (base to mid)
+
             p0[0], p0[1], p0[2], m1[0], m1[1], m1[2], m0[0], m0[1], m0[2],
             p0[0], p0[1], p0[2], m2[0], m2[1], m2[2], m1[0], m1[1], m1[2],
             p0[0], p0[1], p0[2], m3[0], m3[1], m3[2], m2[0], m2[1], m2[2],
             p0[0], p0[1], p0[2], m0[0], m0[1], m0[2], m3[0], m3[1], m3[2],
-            // Upper pyramid (mid to tip)
+
             pTop[0], pTop[1], pTop[2], m0[0], m0[1], m0[2], m1[0], m1[1], m1[2],
             pTop[0], pTop[1], pTop[2], m1[0], m1[1], m1[2], m2[0], m2[1], m2[2],
             pTop[0], pTop[1], pTop[2], m2[0], m2[1], m2[2], m3[0], m3[1], m3[2],
@@ -1397,17 +1366,17 @@ class ViewportRenderer(
         x0: Float, y0: Float, z0: Float,
         x1: Float, y1: Float, z1: Float
     ): FloatArray = floatArrayOf(
-        // Front (+Z)
+
         x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y0, z1, x1, y1, z1, x0, y1, z1,
-        // Back (-Z)
+
         x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y0, z0, x0, y1, z0, x1, y1, z0,
-        // Left (-X)
+
         x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y0, z0, x0, y1, z1, x0, y1, z0,
-        // Right (+X)
+
         x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y0, z1, x1, y1, z0, x1, y1, z1,
-        // Top (+Y)
+
         x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z1, x1, y1, z0, x0, y1, z0,
-        // Bottom (-Y)
+
         x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z0, x1, y0, z1, x0, y0, z1
     )
 
@@ -1499,9 +1468,6 @@ class ViewportRenderer(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Math & Hierarchy Helpers
-    // -------------------------------------------------------------------------
 
     private fun computeWorldMatrix(node: SceneNode, scene: StudioScene): Mat4 {
         val chain = ArrayList<SceneNode>()
@@ -1608,9 +1574,6 @@ class ViewportRenderer(
         return floatArrayOf(r, g, b)
     }
 
-    // -------------------------------------------------------------------------
-    // Enum Mappers & GL Utilities
-    // -------------------------------------------------------------------------
 
     private fun shadingModeToInt(mode: ShadingMode): Int = when (mode) {
         ShadingMode.SOLID -> 0

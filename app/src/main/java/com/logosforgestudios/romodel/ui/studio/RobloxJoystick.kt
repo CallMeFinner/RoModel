@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -35,18 +36,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.logosforgestudios.romodel.engine.math.Vec3
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/**
- * Current normalized input state of [RobloxJoystick].
- *
- * - [forward]: +1f = Forward (up on stick), -1f = Backward (down on stick)
- * - [strafe]:  +1f = Right, -1f = Left
- * - [vertical]: +1f = Up, -1f = Down (when vertical buttons are used)
- */
 data class JoystickInput(
     val forward: Float = 0f,
     val strafe: Float = 0f,
@@ -54,48 +51,59 @@ data class JoystickInput(
     val isActive: Boolean = false
 )
 
-/**
- * Roblox-style circular virtual thumbstick for smooth 360-degree Forward, Backward,
- * Left, and Right movement in the 3D viewport.
- *
- * Emits continuous per-frame updates via [onMoveFrame] while held so movement continues
- * smoothly even when the thumb is held stationary at an edge.
- *
- * @param modifier Modifier for positioning (e.g. `Modifier.align(Alignment.BottomStart).padding(16.dp)`).
- * @param size Diameter of the outer joystick ring.
- * @param knobSize Diameter of the draggable inner thumb knob.
- * @param deadZone Normalized radius (0..1) below which input snaps to 0.
- * @param showVerticalControls When true, displays compact Up/Down elevation buttons beside the stick.
- * @param onInputChanged Fires whenever the normalized (forward, strafe, vertical) vector changes.
- * @param onMoveFrame Fires every render frame while active with `(forward, strafe, vertical, dtSec)`.
- */
 @Composable
 fun RobloxJoystick(
     modifier: Modifier = Modifier,
-    size: Dp = 128.dp,
-    knobSize: Dp = 50.dp,
+    size: Dp = 112.dp,
+    knobSize: Dp = 44.dp,
     deadZone: Float = 0.08f,
     showVerticalControls: Boolean = false,
     onInputChanged: (JoystickInput) -> Unit = {},
     onMoveFrame: (forward: Float, strafe: Float, vertical: Float, dtSec: Float) -> Unit
 ) {
     val density = LocalDensity.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val outerRadiusPx = with(density) { (size / 2).toPx() }
     val knobRadiusPx = with(density) { (knobSize / 2).toPx() }
     val maxTravelPx = (outerRadiusPx - knobRadiusPx * 0.65f).coerceAtLeast(1f)
+    val safeDeadZone = deadZone.coerceIn(0f, 0.95f)
 
     var knobOffset by remember { mutableStateOf(Offset.Zero) }
     var isDragging by remember { mutableStateOf(false) }
     var forward by remember { mutableFloatStateOf(0f) }
     var strafe by remember { mutableFloatStateOf(0f) }
-    var vertical by remember { mutableFloatStateOf(0f) }
+    var upHeld by remember { mutableStateOf(false) }
+    var downHeld by remember { mutableStateOf(false) }
+
+    val vertical = (if (upHeld) 1f else 0f) + (if (downHeld) -1f else 0f)
 
     val latestOnMoveFrame by rememberUpdatedState(onMoveFrame)
     val latestOnInputChanged by rememberUpdatedState(onInputChanged)
 
     val isActive = isDragging || vertical != 0f
 
-    // Notify discrete state listeners
+    fun resetAll() {
+        isDragging = false
+        knobOffset = Offset.Zero
+        forward = 0f
+        strafe = 0f
+        upHeld = false
+        downHeld = false
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                resetAll()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            resetAll()
+        }
+    }
+
     LaunchedEffect(forward, strafe, vertical, isActive) {
         latestOnInputChanged(
             JoystickInput(
@@ -107,7 +115,6 @@ fun RobloxJoystick(
         )
     }
 
-    // Continuous 60fps+ movement loop while stick or vertical button is held
     LaunchedEffect(isActive) {
         if (!isActive) return@LaunchedEffect
         var lastFrameNanos = withFrameNanos { it }
@@ -122,21 +129,24 @@ fun RobloxJoystick(
     }
 
     val accentColor = MaterialTheme.colorScheme.primary
-    val baseFillColor = Color(0xFF14171F).copy(alpha = if (isDragging) 0.58f else 0.42f)
-    val ringBorderColor = if (isDragging) accentColor.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.32f)
-    val chevronColor = Color.White.copy(alpha = if (isDragging) 0.55f else 0.30f)
+    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val baseFillColor = surfaceColor.copy(alpha = if (isDragging) 0.72f else 0.56f)
+    val ringBorderColor = if (isDragging) accentColor.copy(alpha = 0.90f) else outlineColor.copy(alpha = 0.65f)
+    val chevronColor = onSurfaceColor.copy(alpha = if (isDragging) 0.65f else 0.36f)
 
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             modifier = Modifier
                 .size(size)
-                .pointerInput(maxTravelPx, deadZone) {
+                .pointerInput(maxTravelPx, safeDeadZone) {
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val down = awaitFirstDown(requireUnconsumed = true)
                         val center = Offset(this.size.width / 2f, this.size.height / 2f)
 
                         fun updateFromPointer(pos: Offset) {
@@ -150,37 +160,41 @@ fun RobloxJoystick(
                             knobOffset = Offset(cx, cy)
 
                             val normMag = (clampedDist / maxTravelPx).coerceIn(0f, 1f)
-                            if (normMag < deadZone) {
+                            if (normMag < safeDeadZone) {
                                 strafe = 0f
                                 forward = 0f
                             } else {
-                                val rescaled = (normMag - deadZone) / (1f - deadZone)
+                                val rescaled = (normMag - safeDeadZone) / (1f - safeDeadZone)
                                 val dirX = if (dist > 1e-4f) dx / dist else 0f
                                 val dirY = if (dist > 1e-4f) dy / dist else 0f
                                 strafe = (dirX * rescaled).coerceIn(-1f, 1f)
-                                // Up on screen (negative Y) = Forward (+1f)
                                 forward = (-dirY * rescaled).coerceIn(-1f, 1f)
                             }
                         }
 
-                        isDragging = true
-                        down.consume()
-                        updateFromPointer(down.position)
+                        try {
+                            isDragging = true
+                            down.consume()
+                            updateFromPointer(down.position)
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id }
-                            if (change == null || !change.pressed) {
-                                break
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) {
+                                    break
+                                }
+                                change.consume()
+                                if (!change.pressed) {
+                                    break
+                                }
+                                updateFromPointer(change.position)
                             }
-                            change.consume()
-                            updateFromPointer(change.position)
+                        } finally {
+                            isDragging = false
+                            knobOffset = Offset.Zero
+                            forward = 0f
+                            strafe = 0f
                         }
-
-                        isDragging = false
-                        knobOffset = Offset.Zero
-                        forward = 0f
-                        strafe = 0f
                     }
                 }
         ) {
@@ -188,44 +202,39 @@ fun RobloxJoystick(
                 val center = Offset(this.size.width / 2f, this.size.height / 2f)
                 val outerR = this.size.minDimension / 2f - 2.dp.toPx()
 
-                // Outer translucent base pad
                 drawCircle(
                     color = baseFillColor,
                     radius = outerR,
                     center = center
                 )
 
-                // Outer ring border
                 drawCircle(
                     color = ringBorderColor,
                     radius = outerR,
                     center = center,
-                    style = Stroke(width = 2.dp.toPx())
+                    style = Stroke(width = 1.8.dp.toPx())
                 )
 
-                // Inner subtle guide ring
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.10f),
+                    color = onSurfaceColor.copy(alpha = 0.12f),
                     radius = outerR * 0.55f,
                     center = center,
                     style = Stroke(width = 1.dp.toPx())
                 )
 
-                // Directional chevrons (Forward, Backward, Left, Right)
                 val arrowDist = outerR * 0.78f
-                val arrowSize = 5.dp.toPx()
-                drawChevron(center + Offset(0f, -arrowDist), arrowSize, 0f, chevronColor)      // Forward
-                drawChevron(center + Offset(0f, arrowDist), arrowSize, 180f, chevronColor)     // Backward
-                drawChevron(center + Offset(-arrowDist, 0f), arrowSize, -90f, chevronColor)    // Left
-                drawChevron(center + Offset(arrowDist, 0f), arrowSize, 90f, chevronColor)      // Right
+                val arrowSize = 4.5.dp.toPx()
+                drawChevron(center + Offset(0f, -arrowDist), arrowSize, 0f, chevronColor)
+                drawChevron(center + Offset(0f, arrowDist), arrowSize, 180f, chevronColor)
+                drawChevron(center + Offset(-arrowDist, 0f), arrowSize, -90f, chevronColor)
+                drawChevron(center + Offset(arrowDist, 0f), arrowSize, 90f, chevronColor)
 
-                // Draggable Roblox-style inner thumb knob
                 val knobCenter = center + knobOffset
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = if (isDragging) 0.92f else 0.72f),
-                            if (isDragging) accentColor.copy(alpha = 0.78f) else Color(0xFFB8C0CC).copy(alpha = 0.55f)
+                            onSurfaceColor.copy(alpha = if (isDragging) 0.90f else 0.70f),
+                            if (isDragging) accentColor.copy(alpha = 0.80f) else outlineColor.copy(alpha = 0.75f)
                         ),
                         center = knobCenter - Offset(knobRadiusPx * 0.2f, knobRadiusPx * 0.2f),
                         radius = knobRadiusPx * 1.25f
@@ -234,7 +243,7 @@ fun RobloxJoystick(
                     center = knobCenter
                 )
                 drawCircle(
-                    color = Color.White.copy(alpha = if (isDragging) 0.95f else 0.55f),
+                    color = if (isDragging) accentColor else onSurfaceColor.copy(alpha = 0.50f),
                     radius = knobRadiusPx,
                     center = knobCenter,
                     style = Stroke(width = 1.5.dp.toPx())
@@ -244,18 +253,22 @@ fun RobloxJoystick(
 
         if (showVerticalControls) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 HoldButton(
                     label = "▲",
                     activeColor = accentColor,
-                    onHoldChange = { pressed -> vertical = if (pressed) 1f else if (vertical > 0f) 0f else vertical }
+                    surfaceColor = surfaceColor,
+                    onSurfaceColor = onSurfaceColor,
+                    onHoldChange = { held -> upHeld = held }
                 )
                 HoldButton(
                     label = "▼",
                     activeColor = accentColor,
-                    onHoldChange = { pressed -> vertical = if (pressed) -1f else if (vertical < 0f) 0f else vertical }
+                    surfaceColor = surfaceColor,
+                    onSurfaceColor = onSurfaceColor,
+                    onHoldChange = { held -> downHeld = held }
                 )
             }
         }
@@ -266,36 +279,51 @@ fun RobloxJoystick(
 private fun HoldButton(
     label: String,
     activeColor: Color,
+    surfaceColor: Color,
+    onSurfaceColor: Color,
     onHoldChange: (Boolean) -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val latestOnHoldChange by rememberUpdatedState(onHoldChange)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (pressed) {
+                pressed = false
+                latestOnHoldChange(false)
+            }
+        }
+    }
     Surface(
         shape = CircleShape,
-        color = if (pressed) activeColor.copy(alpha = 0.75f) else Color(0xFF14171F).copy(alpha = 0.48f),
+        color = if (pressed) activeColor.copy(alpha = 0.80f) else surfaceColor.copy(alpha = 0.68f),
         modifier = Modifier
-            .size(38.dp)
+            .size(34.dp)
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    down.consume()
-                    pressed = true
-                    onHoldChange(true)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id }
-                        if (change == null || !change.pressed) break
-                        change.consume()
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    try {
+                        down.consume()
+                        pressed = true
+                        latestOnHoldChange(true)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null) break
+                            change.consume()
+                            if (!change.pressed) break
+                        }
+                    } finally {
+                        pressed = false
+                        latestOnHoldChange(false)
                     }
-                    pressed = false
-                    onHoldChange(false)
                 }
             }
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(2.dp)) {
             Text(
                 text = label,
-                color = Color.White.copy(alpha = if (pressed) 1f else 0.8f),
-                fontSize = 13.sp,
+                color = onSurfaceColor.copy(alpha = if (pressed) 1f else 0.85f),
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -329,15 +357,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawChevron(
     drawPath(path = path, color = color, style = Stroke(width = 1.8.dp.toPx()))
 }
 
-/**
- * Helper to convert Roblox joystick inputs into a world-space [Vec3] movement delta
- * relative to the camera's current yaw (and optionally pitch).
- *
- * Uses right-handed Y-up coordinates (matches Filament / glTF / Roblox):
- * - Forward moves along where the camera is looking
- * - Right moves perpendicular to the right of the camera
- * - Up/Down moves along world Y
- */
 object JoystickCameraMath {
 
     fun computeMoveDelta(
@@ -350,9 +369,16 @@ object JoystickCameraMath {
         dtSec: Float,
         flyAlongPitch: Boolean = false
     ): Vec3 {
-        val fwdX = -sin(yawRad) * if (flyAlongPitch) cos(pitchRad) else 1f
-        val fwdY = if (flyAlongPitch) sin(pitchRad) else 0f
-        val fwdZ = -cos(yawRad) * if (flyAlongPitch) cos(pitchRad) else 1f
+        if (!yawRad.isFinite() || !pitchRad.isFinite() || !forward.isFinite() ||
+            !strafe.isFinite() || !vertical.isFinite() || !moveSpeed.isFinite() ||
+            !dtSec.isFinite() || dtSec <= 0f
+        ) {
+            return Vec3.ZERO
+        }
+        val cosP = if (flyAlongPitch) cos(pitchRad) else 1f
+        val fwdX = -sin(yawRad) * cosP
+        val fwdY = if (flyAlongPitch) -sin(pitchRad) else 0f
+        val fwdZ = -cos(yawRad) * cosP
 
         val rightX = cos(yawRad)
         val rightZ = -sin(yawRad)

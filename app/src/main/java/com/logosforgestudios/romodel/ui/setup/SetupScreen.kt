@@ -16,7 +16,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -210,7 +215,11 @@ fun SetupScreen(
         diagnostics = result
     }
 
-    // Wrap the setup experience in RoModelTheme so selecting a ThemePreset previews live.
+
+    BackHandler(enabled = currentStep == SetupStep.STUDIO_CONFIG) {
+        currentStep = SetupStep.HARDWARE
+    }
+
     RoModelTheme(preset = themePreset) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -219,10 +228,12 @@ fun SetupScreen(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding()
                     .padding(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Left Pane: Brand identity, step navigation, and live defaults summary
+
                 SetupSideRail(
                     modifier = Modifier
                         .weight(0.34f)
@@ -241,7 +252,7 @@ fun SetupScreen(
                     }
                 )
 
-                // Right Pane: Animated step content
+
                 ElevatedCard(
                     modifier = Modifier
                         .weight(0.66f)
@@ -355,11 +366,12 @@ private fun SetupSideRail(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                // Brand Header
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -394,7 +406,7 @@ private fun SetupSideRail(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                // Stepper
+
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SetupStep.entries.forEach { step ->
                         val isActive = step == currentStep
@@ -412,7 +424,7 @@ private fun SetupSideRail(
                 }
             }
 
-            // Live Studio Summary Card
+
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -609,7 +621,7 @@ private fun HardwareVerificationPane(
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -674,7 +686,7 @@ private fun HardwareVerificationPane(
                 }
             }
 
-            // 2-column hardware diagnostics grid
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -786,7 +798,7 @@ private fun HardwareVerificationPane(
                 )
             }
 
-            // Full-width Native C++17 Engine Card
+
             val nativeState = when {
                 diagnostics.isRunning -> VerificationState.RUNNING
                 diagnostics.nativeSelfTestPassed && diagnostics.nativeLibraryLoaded -> VerificationState.PASSED
@@ -820,7 +832,7 @@ private fun HardwareVerificationPane(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Footer actions
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1058,7 +1070,7 @@ private fun StudioConfigurationPane(
                 )
             }
 
-            // 1. Unit System Section
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel(icon = Icons.Rounded.Straighten, title = "Unit System")
                 Row(
@@ -1082,7 +1094,7 @@ private fun StudioConfigurationPane(
                 }
             }
 
-            // 2. Theme Preset Section
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel(icon = Icons.Rounded.Palette, title = "Theme Preset (Live Preview)")
                 Row(
@@ -1117,7 +1129,7 @@ private fun StudioConfigurationPane(
                 }
             }
 
-            // 3. Grid Snap Defaults Section
+
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1243,7 +1255,7 @@ private fun StudioConfigurationPane(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Footer actions
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

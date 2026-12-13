@@ -121,7 +121,7 @@ private data class AddableObjectSpec(
 )
 
 private val ADDABLE_OBJECTS: List<AddableObjectSpec> = listOf(
-    // Primitives
+
     AddableObjectSpec("Cube", "Cube", "6-face box mesh", ObjectCategory.PRIMITIVES, Icons.Rounded.ViewInAr),
     AddableObjectSpec("UVSphere", "UV Sphere", "Lat/lon quad sphere", ObjectCategory.PRIMITIVES, Icons.Rounded.Public),
     AddableObjectSpec("IcoSphere", "Ico Sphere", "Geodesic tri sphere", ObjectCategory.PRIMITIVES, Icons.Rounded.Hexagon),
@@ -132,7 +132,7 @@ private val ADDABLE_OBJECTS: List<AddableObjectSpec> = listOf(
     AddableObjectSpec("Capsule", "Capsule", "Hemisphere-capped pill", ObjectCategory.PRIMITIVES, Icons.Rounded.Medication),
     AddableObjectSpec("Pyramid", "Pyramid", "4-sided tapered mesh", ObjectCategory.PRIMITIVES, Icons.Rounded.Category),
     AddableObjectSpec("Terrain", "Terrain", "Procedural heightfield", ObjectCategory.PRIMITIVES, Icons.Rounded.Landscape),
-    // Custom Parts
+
     AddableObjectSpec("Wedge", "Wedge", "Sloped Ramp", ObjectCategory.CUSTOM_PARTS, Icons.Rounded.SignalCellular4Bar),
     AddableObjectSpec("CornerWedge", "Corner Wedge", "Corner Ramp", ObjectCategory.CUSTOM_PARTS, Icons.Rounded.ChangeHistory),
     AddableObjectSpec("Arch", "Arch", "Curved Archway", ObjectCategory.CUSTOM_PARTS, Icons.Rounded.Architecture),
@@ -142,13 +142,13 @@ private val ADDABLE_OBJECTS: List<AddableObjectSpec> = listOf(
     AddableObjectSpec("HollowBox", "Hollow Box", "Room / Frame", ObjectCategory.CUSTOM_PARTS, Icons.Rounded.CropDin),
     AddableObjectSpec("EmptyGroup", "Empty Group", "Hierarchy Folder", ObjectCategory.CUSTOM_PARTS, Icons.Rounded.FolderOpen),
     AddableObjectSpec("Camera", "Camera", "Scene Camera", ObjectCategory.CUSTOM_PARTS, Icons.Rounded.Videocam),
-    // Lights
+
     AddableObjectSpec("DirectionalLight", "Directional Light", "Sun Light", ObjectCategory.LIGHTS, Icons.Rounded.WbSunny),
     AddableObjectSpec("PointLight", "Point Light", "Omni Bulb", ObjectCategory.LIGHTS, Icons.Rounded.Lightbulb),
     AddableObjectSpec("SpotLight", "Spot Light", "Spot Cone", ObjectCategory.LIGHTS, Icons.Rounded.FlashlightOn),
     AddableObjectSpec("AreaLight", "Area Light", "Studio Softbox", ObjectCategory.LIGHTS, Icons.Rounded.LightMode),
     AddableObjectSpec("HemisphereLight", "Hemisphere Light", "Sky/Ground Dome", ObjectCategory.LIGHTS, Icons.Rounded.WbTwilight),
-    // Rigs
+
     AddableObjectSpec("Bone", "Bone", "Single skeletal joint", ObjectCategory.RIGS, Icons.Rounded.LinearScale),
     AddableObjectSpec("R6Rig", "R6 Rig", "6-part classic rig", ObjectCategory.RIGS, Icons.Rounded.Person),
     AddableObjectSpec("R15Rig", "R15 Rig", "15-part articulated rig", ObjectCategory.RIGS, Icons.Rounded.AccessibilityNew)
@@ -208,7 +208,7 @@ fun AddObjectDialog(
             Column(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
             ) {
-                // Header
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -274,7 +274,7 @@ fun AddObjectDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Category filter chips + Custom Builder mode chip
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -397,7 +397,7 @@ private fun CustomPartBuilderSection(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Shape selector row
+
         Text(
             text = "Base Shape",
             style = MaterialTheme.typography.labelMedium,
@@ -437,7 +437,7 @@ private fun CustomPartBuilderSection(
             }
         }
 
-        // Name + Dimensions in landscape-friendly columns
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -507,7 +507,7 @@ private fun CustomPartBuilderSection(
             }
         }
 
-        // Action row
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
@@ -680,477 +680,6 @@ private val FPS_OPTIONS: List<Pair<Int, String>> = listOf(
     60 to "60 FPS"
 )
 
-@Composable
-fun SettingsDialog(
-    settings: StudioSettings,
-    onSettingsChanged: (StudioSettings) -> Unit,
-    onDismiss: () -> Unit
-) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .heightIn(max = 390.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Settings,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        Column {
-                            Text(
-                                text = "Studio Settings",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Configure rendering, frame rate, controls, outline, and workspace",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Scrollable Settings Body
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // 1. Render Engine & Frame Rate Target
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        SettingsSectionCard(
-                            title = "Render Engine",
-                            icon = Icons.Rounded.Memory,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            val engineOptions = listOf(
-                                RenderEngine.FILAMENT_AUTO to "Auto (Vulkan → GLES)",
-                                RenderEngine.FILAMENT_VULKAN to "Vulkan",
-                                RenderEngine.FILAMENT_OPENGL to "OpenGL ES 3.0"
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                engineOptions.forEach { (engine, label) ->
-                                    FilterChip(
-                                        selected = settings.renderEngine == engine,
-                                        onClick = {
-                                            onSettingsChanged(settings.copy(renderEngine = engine))
-                                        },
-                                        label = {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                        ),
-                                        modifier = Modifier.height(32.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        SettingsSectionCard(
-                            title = "Frame Rate Target",
-                            icon = Icons.Rounded.Speed,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                FPS_OPTIONS.forEach { (fpsValue, label) ->
-                                    val selected = settings.targetFps == fpsValue
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = {
-                                            onSettingsChanged(settings.copy(targetFps = fpsValue))
-                                        },
-                                        label = {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                        ),
-                                        modifier = Modifier.height(32.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 2. Controls Sensitivity & Selection Outline
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        SettingsSectionCard(
-                            title = "Controls Sensitivity",
-                            icon = Icons.Rounded.TouchApp,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            CompactSliderRow(
-                                label = "Gizmo Sensitivity",
-                                valueText = String.format(Locale.US, "%.2fx", settings.gizmoSensitivity),
-                                value = settings.gizmoSensitivity,
-                                valueRange = 0.25f..2.5f,
-                                onValueChange = {
-                                    onSettingsChanged(settings.copy(gizmoSensitivity = it))
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            CompactSliderRow(
-                                label = "Camera Orbit Sensitivity",
-                                valueText = String.format(Locale.US, "%.2fx", settings.orbitSensitivity),
-                                value = settings.orbitSensitivity,
-                                valueRange = 0.25f..2.5f,
-                                onValueChange = {
-                                    onSettingsChanged(settings.copy(orbitSensitivity = it))
-                                }
-                            )
-                        }
-
-                        SettingsSectionCard(
-                            title = "Selection Outline",
-                            icon = Icons.Rounded.BorderColor,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OUTLINE_SWATCHES.forEach { swatch ->
-                                    val selected = settings.outlineColorHex == swatch.hex
-                                    val swatchColor = Color(swatch.hex)
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(swatchColor)
-                                            .border(
-                                                width = if (selected) 2.5.dp else 1.dp,
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                } else {
-                                                    MaterialTheme.colorScheme.outlineVariant
-                                                },
-                                                shape = CircleShape
-                                            )
-                                            .clickable {
-                                                onSettingsChanged(settings.copy(outlineColorHex = swatch.hex))
-                                            }
-                                    ) {
-                                        if (selected) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = swatch.label,
-                                                tint = if (swatch.hex == 0xFFF8FAFCL) Color(0xFF111827) else Color.White,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            CompactSliderRow(
-                                label = "Outline Thickness",
-                                valueText = String.format(Locale.US, "%.2fx", settings.outlineThickness),
-                                value = settings.outlineThickness,
-                                valueRange = 0.5f..2.5f,
-                                onValueChange = {
-                                    onSettingsChanged(settings.copy(outlineThickness = it))
-                                }
-                            )
-                        }
-                    }
-
-                    // 3. Appearance & Units + Workspace Snapping & HUD
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        SettingsSectionCard(
-                            title = "Appearance & Units",
-                            icon = Icons.Rounded.Palette,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "Theme Preset",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                val themes = listOf(
-                                    ThemePreset.DYNAMIC_MATERIAL_YOU to "Material You",
-                                    ThemePreset.STUDIO_DARK to "Studio Dark",
-                                    ThemePreset.AMOLED_DARK to "AMOLED Dark"
-                                )
-                                themes.forEach { (preset, label) ->
-                                    FilterChip(
-                                        selected = settings.themePreset == preset,
-                                        onClick = {
-                                            onSettingsChanged(settings.copy(themePreset = preset))
-                                        },
-                                        label = {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1
-                                            )
-                                        },
-                                        modifier = Modifier.height(30.dp)
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            Text(
-                                text = "Unit System",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilterChip(
-                                    selected = settings.unitSystem == UnitSystem.METERS,
-                                    onClick = {
-                                        onSettingsChanged(settings.copy(unitSystem = UnitSystem.METERS))
-                                    },
-                                    label = { Text("Meters", style = MaterialTheme.typography.labelMedium) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(30.dp)
-                                )
-                                FilterChip(
-                                    selected = settings.unitSystem == UnitSystem.STUDS,
-                                    onClick = {
-                                        onSettingsChanged(settings.copy(unitSystem = UnitSystem.STUDS))
-                                    },
-                                    label = { Text("Studs", style = MaterialTheme.typography.labelMedium) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(30.dp)
-                                )
-                            }
-                        }
-
-                        SettingsSectionCard(
-                            title = "Workspace Snapping & HUD",
-                            icon = Icons.Rounded.GridOn,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Snap to Grid",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Switch(
-                                    checked = settings.snapToGrid,
-                                    onCheckedChange = {
-                                        onSettingsChanged(settings.copy(snapToGrid = it))
-                                    }
-                                )
-                            }
-
-                            CompactSliderRow(
-                                label = "Grid Step",
-                                valueText = String.format(Locale.US, "%.2f", settings.gridStep),
-                                value = settings.gridStep,
-                                valueRange = 0.1f..2.0f,
-                                onValueChange = {
-                                    onSettingsChanged(settings.copy(gridStep = it))
-                                }
-                            )
-
-                            CompactSliderRow(
-                                label = "Angle Snap",
-                                valueText = "${settings.angleSnapDeg.roundToInt()}°",
-                                value = settings.angleSnapDeg,
-                                valueRange = 5f..90f,
-                                onValueChange = {
-                                    onSettingsChanged(settings.copy(angleSnapDeg = it.roundToInt().toFloat()))
-                                }
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Show Floor Grid",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Switch(
-                                    checked = settings.showGrid,
-                                    onCheckedChange = {
-                                        onSettingsChanged(settings.copy(showGrid = it))
-                                    }
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Show Live FPS Stats",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Switch(
-                                    checked = settings.showStatsOverlay,
-                                    onCheckedChange = {
-                                        onSettingsChanged(settings.copy(showStatsOverlay = it))
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Button(
-                        onClick = onDismiss,
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
-                    ) {
-                        Text("Done")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsSectionCard(
-    title: String,
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            content()
-        }
-    }
-}
-
 private data class ExportFormatSpec(
     val formatId: String,
     val extension: String,
@@ -1214,7 +743,7 @@ fun ExportRenderDialog(
                     .padding(horizontal = 20.dp, vertical = 16.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                // Header
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1268,7 +797,7 @@ fun ExportRenderDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Viewport PNG Render hero card
+
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -1347,7 +876,7 @@ fun ExportRenderDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // 2x2 grid of export formats
+
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     EXPORT_FORMATS.chunked(2).forEach { rowItems ->
                         Row(

@@ -11,6 +11,8 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -28,17 +30,43 @@ data class ImportedMesh(
 
 object ModelImporter {
 
+    const val MAX_IMPORT_BYTES = 64 * 1024 * 1024
+    const val MAX_VERTICES = 2_000_000
+    const val MAX_TRIANGLES = 2_000_000
+    const val MAX_INDICES = MAX_TRIANGLES * 3
+
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     fun importFromUri(context: Context, uri: Uri): List<ImportedMesh> {
         val fileName = resolveFileName(context, uri)
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val baseName = fileName.substringBeforeLast('.').ifBlank { "ImportedModel" }
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        val bytes = context.contentResolver.openInputStream(uri)?.use { readBoundedBytes(it, MAX_IMPORT_BYTES) }
             ?: error("Unable to read selected file")
 
         return importBytes(bytes, ext, baseName)
     }
 
+    fun readBoundedBytes(input: InputStream, maxBytes: Int = MAX_IMPORT_BYTES): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                error("File exceeds maximum supported import size (${maxBytes / (1024 * 1024)} MB)")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     fun importBytes(bytes: ByteArray, extension: String, defaultName: String = "Imported"): List<ImportedMesh> {
+        if (bytes.size > MAX_IMPORT_BYTES) {
+            error("File exceeds maximum supported import size (${MAX_IMPORT_BYTES / (1024 * 1024)} MB)")
+        }
         return when (extension.lowercase()) {
             "obj" -> parseObj(bytes, defaultName)
             "stl" -> listOf(parseStl(bytes, defaultName))
@@ -51,20 +79,18 @@ object ModelImporter {
     private fun detectAndParse(bytes: ByteArray, defaultName: String): List<ImportedMesh> {
         if (bytes.size >= 4) {
             val magic = ByteBuffer.wrap(bytes, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            if (magic == 0x46546C67) return parseGlb(bytes, defaultName) // "glTF"
+            if (magic == 0x46546C67) return parseGlb(bytes, defaultName)
         }
-        val head = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart()
+        val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8).trimStart()
         return when {
             head.startsWith("<roblox") -> parseRobloxXml(bytes, defaultName)
-            head.startsWith("solid ") -> listOf(parseStl(bytes, defaultName))
+            head.startsWith("solid") && head.contains("facet") -> listOf(parseStl(bytes, defaultName))
             head.contains("\nv ") || head.startsWith("v ") || head.startsWith("#") -> parseObj(bytes, defaultName)
             else -> listOf(parseStl(bytes, defaultName))
         }
     }
 
-    // =========================================================================
-    // OBJ Importer (multi-object, negative indices, n-gon fan triangulation)
-    // =========================================================================
+    private data class ObjVertKey(val vi: Int, val ti: Int, val ni: Int)
 
     fun parseObj(bytes: ByteArray, defaultName: String): List<ImportedMesh> {
         val positions = ArrayList<Float>()
@@ -77,7 +103,7 @@ object ModelImporter {
         var outNorms = ArrayList<Float>()
         var outUvs = ArrayList<Float>()
         var outInds = ArrayList<Int>()
-        var vertMap = HashMap<String, Int>()
+        var vertMap = HashMap<ObjVertKey, Int>()
         var hasNormals = false
 
         fun flushCurrent() {
@@ -102,27 +128,28 @@ object ModelImporter {
         BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), Charsets.UTF_8)).use { reader ->
             var line: String?
             while (reader.readLine().also { line = it } != null) {
-                val trimmed = line!!.trim()
-                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
-                val parts = trimmed.split(Regex("\\s+"))
+                val trimmed = line!!.substringBefore('#').trim()
+                if (trimmed.isEmpty()) continue
+                val parts = trimmed.split(WHITESPACE_REGEX)
                 when (parts[0]) {
                     "o", "g" -> {
                         if (outInds.isNotEmpty()) flushCurrent()
                         currentName = parts.drop(1).joinToString(" ").ifBlank { defaultName }
                     }
                     "v" -> if (parts.size >= 4) {
-                        positions.add(parts[1].toFloatOrNull() ?: 0f)
-                        positions.add(parts[2].toFloatOrNull() ?: 0f)
-                        positions.add(parts[3].toFloatOrNull() ?: 0f)
+                        if (positions.size / 3 >= MAX_VERTICES) error("OBJ vertex count exceeds limit")
+                        positions.add(safeFloat(parts[1]))
+                        positions.add(safeFloat(parts[2]))
+                        positions.add(safeFloat(parts[3]))
                     }
                     "vt" -> if (parts.size >= 3) {
-                        uvs.add(parts[1].toFloatOrNull() ?: 0f)
-                        uvs.add(parts[2].toFloatOrNull() ?: 0f)
+                        uvs.add(safeFloat(parts[1]))
+                        uvs.add(safeFloat(parts[2]))
                     }
                     "vn" -> if (parts.size >= 4) {
-                        normals.add(parts[1].toFloatOrNull() ?: 0f)
-                        normals.add(parts[2].toFloatOrNull() ?: 0f)
-                        normals.add(parts[3].toFloatOrNull() ?: 0f)
+                        normals.add(safeFloat(parts[1]))
+                        normals.add(safeFloat(parts[2]))
+                        normals.add(safeFloat(parts[3]))
                     }
                     "f" -> if (parts.size >= 4) {
                         val posCount = positions.size / 3
@@ -131,22 +158,24 @@ object ModelImporter {
                         val faceIndices = IntArray(parts.size - 1)
 
                         for (k in 1 until parts.size) {
-                            val token = parts[k]
-                            val existing = vertMap[token]
-                            if (existing != null) {
-                                faceIndices[k - 1] = existing
-                                continue
-                            }
-                            val comps = token.split("/")
+                            val comps = parts[k].split("/")
                             val vi = resolveIndex(comps[0].toIntOrNull() ?: 1, posCount)
                             val ti = comps.getOrNull(1)?.takeIf { it.isNotEmpty() }?.toIntOrNull()
                                 ?.let { resolveIndex(it, uvCount) } ?: -1
                             val ni = comps.getOrNull(2)?.takeIf { it.isNotEmpty() }?.toIntOrNull()
                                 ?.let { resolveIndex(it, normCount) } ?: -1
 
+                            val key = ObjVertKey(vi, ti, ni)
+                            val existing = vertMap[key]
+                            if (existing != null) {
+                                faceIndices[k - 1] = existing
+                                continue
+                            }
+
                             val newIdx = outVerts.size / 3
+                            if (newIdx >= MAX_VERTICES) error("OBJ output vertex count exceeds limit")
                             val vp = vi * 3
-                            if (vp in 0 until positions.size - 2) {
+                            if (vi >= 0 && vp in 0 until positions.size - 2) {
                                 outVerts.add(positions[vp])
                                 outVerts.add(positions[vp + 1])
                                 outVerts.add(positions[vp + 2])
@@ -172,12 +201,12 @@ object ModelImporter {
                                 outUvs.add(0f); outUvs.add(0f)
                             }
 
-                            vertMap[token] = newIdx
+                            vertMap[key] = newIdx
                             faceIndices[k - 1] = newIdx
                         }
 
-                        // Fan triangulate quads / n-gons
                         for (i in 1 until faceIndices.size - 1) {
+                            if (outInds.size + 3 > MAX_INDICES) error("OBJ triangle count exceeds limit")
                             outInds.add(faceIndices[0])
                             outInds.add(faceIndices[i])
                             outInds.add(faceIndices[i + 1])
@@ -190,41 +219,42 @@ object ModelImporter {
         return results
     }
 
-    // =========================================================================
-    // STL Importer (Auto-detects Binary vs ASCII)
-    // =========================================================================
-
     fun parseStl(bytes: ByteArray, defaultName: String): ImportedMesh {
-        val isBinary = if (bytes.size >= 84) {
+        val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8).trimStart()
+        val looksAscii = head.startsWith("solid") && head.contains("facet")
+        if (!looksAscii && bytes.size >= 84) {
             val triCount = ByteBuffer.wrap(bytes, 80, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
-            bytes.size.toLong() == 84L + triCount * 50L
-        } else false
-
-        return if (isBinary) parseBinaryStl(bytes, defaultName) else parseAsciiStl(bytes, defaultName)
+            val expectedMin = 84L + triCount * 50L
+            if (triCount in 1L..MAX_TRIANGLES.toLong() && expectedMin <= bytes.size.toLong()) {
+                return parseBinaryStl(bytes, defaultName, triCount.toInt())
+            }
+        }
+        return parseAsciiStl(bytes, defaultName)
     }
 
-    private fun parseBinaryStl(bytes: ByteArray, name: String): ImportedMesh {
+    private fun parseBinaryStl(bytes: ByteArray, name: String, triCount: Int): ImportedMesh {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        buf.position(80)
-        val triCount = buf.int.coerceAtLeast(0)
+        buf.position(84)
         val verts = FloatArray(triCount * 9)
         val norms = FloatArray(triCount * 9)
         val uvs = FloatArray(triCount * 6)
         val inds = IntArray(triCount * 3) { it }
 
         for (t in 0 until triCount) {
-            val nx = buf.float; val ny = buf.float; val nz = buf.float
+            val nx = finiteOrZero(buf.float)
+            val ny = finiteOrZero(buf.float)
+            val nz = finiteOrZero(buf.float)
             val base = t * 9
             for (v in 0 until 3) {
                 val p = base + v * 3
-                verts[p] = buf.float
-                verts[p + 1] = buf.float
-                verts[p + 2] = buf.float
+                verts[p] = finiteOrZero(buf.float)
+                verts[p + 1] = finiteOrZero(buf.float)
+                verts[p + 2] = finiteOrZero(buf.float)
                 norms[p] = nx
                 norms[p + 1] = ny
                 norms[p + 2] = nz
             }
-            buf.short // attribute byte count
+            buf.short
         }
 
         val mesh = MeshData(verts, norms, uvs, inds).recomputeNormals()
@@ -241,16 +271,17 @@ object ModelImporter {
         BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), Charsets.UTF_8)).use { reader ->
             var line: String?
             while (reader.readLine().also { line = it } != null) {
-                val parts = line!!.trim().split(Regex("\\s+"))
+                val parts = line!!.trim().split(WHITESPACE_REGEX)
                 if (parts.size >= 5 && parts[0] == "facet" && parts[1] == "normal") {
-                    nx = parts[2].toFloatOrNull() ?: 0f
-                    ny = parts[3].toFloatOrNull() ?: 1f
-                    nz = parts[4].toFloatOrNull() ?: 0f
+                    nx = safeFloat(parts[2])
+                    ny = safeFloat(parts[3], 1f)
+                    nz = safeFloat(parts[4])
                 } else if (parts.size >= 4 && parts[0] == "vertex") {
                     val idx = verts.size / 3
-                    verts.add(parts[1].toFloatOrNull() ?: 0f)
-                    verts.add(parts[2].toFloatOrNull() ?: 0f)
-                    verts.add(parts[3].toFloatOrNull() ?: 0f)
+                    if (idx >= MAX_VERTICES) error("STL vertex count exceeds limit")
+                    verts.add(safeFloat(parts[1]))
+                    verts.add(safeFloat(parts[2]))
+                    verts.add(safeFloat(parts[3]))
                     norms.add(nx); norms.add(ny); norms.add(nz)
                     uvs.add(0f); uvs.add(0f)
                     inds.add(idx)
@@ -266,30 +297,26 @@ object ModelImporter {
         return ImportedMesh(name = name, mesh = mesh)
     }
 
-    // =========================================================================
-    // GLB (glTF 2.0 Binary) Importer
-    // =========================================================================
-
     fun parseGlb(bytes: ByteArray, defaultName: String): List<ImportedMesh> {
         if (bytes.size < 20) error("Invalid GLB file")
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val magic = buf.int
         if (magic != 0x46546C67) error("Not a valid GLB header")
-        buf.int // version
-        val totalLen = buf.int.coerceAtMost(bytes.size)
+        buf.int
+        val totalLen = (buf.int.toLong() and 0xFFFFFFFFL).coerceAtMost(bytes.size.toLong()).toInt()
 
         var jsonText: String? = null
         var binData: ByteArray? = null
 
-        while (buf.position() + 8 <= totalLen) {
-            val chunkLen = buf.int
+        while (buf.position().toLong() + 8L <= totalLen.toLong()) {
+            val chunkLen = buf.int.toLong() and 0xFFFFFFFFL
             val chunkType = buf.int
-            if (chunkLen < 0 || buf.position() + chunkLen > totalLen) break
-            val chunkBytes = ByteArray(chunkLen)
+            if (chunkLen > totalLen.toLong() - buf.position().toLong()) break
+            val chunkBytes = ByteArray(chunkLen.toInt())
             buf.get(chunkBytes)
             when (chunkType) {
-                0x4E4F534A -> jsonText = String(chunkBytes, Charsets.UTF_8) // JSON
-                0x004E4942 -> binData = chunkBytes                           // BIN
+                0x4E4F534A -> jsonText = String(chunkBytes, Charsets.UTF_8)
+                0x004E4942 -> binData = chunkBytes
             }
         }
 
@@ -301,43 +328,66 @@ object ModelImporter {
         val materials = root.optJSONArray("materials")
 
         fun readFloatAccessor(accIdx: Int, components: Int): FloatArray {
+            if (accIdx !in 0 until accessors.length()) error("GLB accessor index out of bounds: $accIdx")
             val acc = accessors.getJSONObject(accIdx)
-            val bv = bufferViews.getJSONObject(acc.getInt("bufferView"))
-            val count = acc.getInt("count")
-            val baseOffset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
-            val stride = bv.optInt("byteStride", components * 4).coerceAtLeast(components * 4)
+            val bvIdx = acc.optInt("bufferView", -1)
+            if (bvIdx !in 0 until bufferViews.length()) error("GLB bufferView index out of bounds: $bvIdx")
+            val bv = bufferViews.getJSONObject(bvIdx)
+            val count = acc.optInt("count", 0)
+            if (count !in 0..MAX_VERTICES) error("GLB vertex count out of bounds: $count")
+            val bvOffset = bv.optLong("byteOffset", 0L)
+            val accOffset = acc.optLong("byteOffset", 0L)
+            if (bvOffset < 0L || accOffset < 0L) error("Negative GLB byteOffset")
+            val baseOffset = bvOffset + accOffset
+            val minStride = (components * 4).toLong()
+            val stride = bv.optLong("byteStride", minStride).coerceAtLeast(minStride)
             val out = FloatArray(count * components)
             val bb = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN)
+            val binSize = bin.size.toLong()
             for (i in 0 until count) {
-                val pos = baseOffset + i * stride
+                val pos = baseOffset + i.toLong() * stride
+                if (pos < 0L || pos + minStride > binSize) error("GLB float accessor out of bounds")
+                val pInt = pos.toInt()
                 for (c in 0 until components) {
-                    out[i * components + c] = if (pos + c * 4 + 4 <= bin.size) bb.getFloat(pos + c * 4) else 0f
+                    out[i * components + c] = finiteOrZero(bb.getFloat(pInt + c * 4))
                 }
             }
             return out
         }
 
-        fun readIndexAccessor(accIdx: Int): IntArray {
+        fun readIndexAccessor(accIdx: Int, vertexCount: Int): IntArray {
+            if (accIdx !in 0 until accessors.length()) error("GLB index accessor out of bounds: $accIdx")
             val acc = accessors.getJSONObject(accIdx)
-            val bv = bufferViews.getJSONObject(acc.getInt("bufferView"))
-            val count = acc.getInt("count")
-            val compType = acc.getInt("componentType")
+            val bvIdx = acc.optInt("bufferView", -1)
+            if (bvIdx !in 0 until bufferViews.length()) error("GLB bufferView index out of bounds: $bvIdx")
+            val bv = bufferViews.getJSONObject(bvIdx)
+            val count = acc.optInt("count", 0)
+            if (count !in 0..MAX_INDICES) error("GLB index count out of bounds: $count")
+            val compType = acc.optInt("componentType", 5123)
             val elemBytes = when (compType) {
-                5121 -> 1 // UNSIGNED_BYTE
-                5123 -> 2 // UNSIGNED_SHORT
-                else -> 4 // UNSIGNED_INT
+                5121 -> 1L
+                5123 -> 2L
+                5125 -> 4L
+                else -> error("Unsupported GLB index componentType: $compType")
             }
-            val baseOffset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
-            val stride = bv.optInt("byteStride", elemBytes).coerceAtLeast(elemBytes)
+            val bvOffset = bv.optLong("byteOffset", 0L)
+            val accOffset = acc.optLong("byteOffset", 0L)
+            if (bvOffset < 0L || accOffset < 0L) error("Negative GLB index byteOffset")
+            val baseOffset = bvOffset + accOffset
+            val stride = bv.optLong("byteStride", elemBytes).coerceAtLeast(elemBytes)
             val out = IntArray(count)
             val bb = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN)
+            val binSize = bin.size.toLong()
             for (i in 0 until count) {
-                val pos = baseOffset + i * stride
-                out[i] = when (compType) {
-                    5121 -> bb.get(pos).toInt() and 0xFF
-                    5123 -> bb.getShort(pos).toInt() and 0xFFFF
-                    else -> bb.getInt(pos)
+                val pos = baseOffset + i.toLong() * stride
+                if (pos < 0L || pos + elemBytes > binSize) error("GLB index accessor out of bounds")
+                val pInt = pos.toInt()
+                val idxVal = when (compType) {
+                    5121 -> bb.get(pInt).toInt() and 0xFF
+                    5123 -> bb.getShort(pInt).toInt() and 0xFFFF
+                    else -> bb.getInt(pInt)
                 }
+                out[i] = if (vertexCount > 0) idxVal.coerceIn(0, vertexCount - 1) else 0
             }
             return out
         }
@@ -358,7 +408,7 @@ object ModelImporter {
                 val hasNorm = attrs.has("NORMAL")
                 val norms = if (hasNorm) readFloatAccessor(attrs.getInt("NORMAL"), 3) else FloatArray(vCount * 3)
                 val uvs = if (attrs.has("TEXCOORD_0")) readFloatAccessor(attrs.getInt("TEXCOORD_0"), 2) else FloatArray(vCount * 2)
-                val inds = if (prim.has("indices")) readIndexAccessor(prim.getInt("indices")) else IntArray(vCount) { it }
+                val inds = if (prim.has("indices")) readIndexAccessor(prim.getInt("indices"), vCount) else IntArray(vCount) { it }
 
                 var baseColor = floatArrayOf(0.78f, 0.80f, 0.84f, 1f)
                 var doubleSided = false
@@ -370,10 +420,10 @@ object ModelImporter {
                         val cf = pbr?.optJSONArray("baseColorFactor")
                         if (cf != null && cf.length() >= 3) {
                             baseColor = floatArrayOf(
-                                cf.optDouble(0, 0.78).toFloat(),
-                                cf.optDouble(1, 0.80).toFloat(),
-                                cf.optDouble(2, 0.84).toFloat(),
-                                cf.optDouble(3, 1.0).toFloat()
+                                finiteOrZero(cf.optDouble(0, 0.78).toFloat()),
+                                finiteOrZero(cf.optDouble(1, 0.80).toFloat()),
+                                finiteOrZero(cf.optDouble(2, 0.84).toFloat()),
+                                finiteOrZero(cf.optDouble(3, 1.0).toFloat())
                             )
                         }
                     }
@@ -386,7 +436,7 @@ object ModelImporter {
                         name = primName,
                         mesh = mesh,
                         baseColor = baseColor,
-                        opacity = baseColor[3],
+                        opacity = baseColor[3].coerceIn(0f, 1f),
                         doubleSided = doubleSided
                     )
                 )
@@ -395,27 +445,39 @@ object ModelImporter {
         return results
     }
 
-    // =========================================================================
-    // Roblox XML (.rbxmx / .rbxm) Importer (MeshPart v2.00 + Part boxes)
-    // =========================================================================
+    private class RobloxItemState(
+        val cls: String,
+        var name: String,
+        var meshDataB64: String? = null,
+        var sizeX: Float = 2f,
+        var sizeY: Float = 2f,
+        var sizeZ: Float = 2f,
+        var posX: Float = 0f,
+        var posY: Float = 0f,
+        var posZ: Float = 0f,
+        var r: Float = 0.78f,
+        var g: Float = 0.80f,
+        var b: Float = 0.84f,
+        var transparency: Float = 0f,
+        var doubleSided: Boolean = false,
+        var inProperties: Boolean = false,
+        var currentVectorTarget: String? = null
+    )
 
     fun parseRobloxXml(bytes: ByteArray, defaultName: String): List<ImportedMesh> {
+        if (bytes.size >= 8) {
+            val magic = String(bytes, 0, 8, Charsets.US_ASCII)
+            if (magic == "<roblox!") {
+                error("Binary .rbxm format is not supported yet; export as XML .rbxmx or .glb")
+            }
+        }
+
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
         parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
 
         val results = ArrayList<ImportedMesh>()
-        var currentClass: String? = null
-        var inProperties = false
-        var name = defaultName
-        var meshDataB64: String? = null
-        var sizeX = 2f; var sizeY = 2f; var sizeZ = 2f
-        var posX = 0f; var posY = 0f; var posZ = 0f
-        var r = 0.78f; var g = 0.80f; var b = 0.84f
-        var transparency = 0f
-        var doubleSided = false
-        var currentPropName: String? = null
-        var currentVectorTarget: String? = null
+        val itemStack = ArrayDeque<RobloxItemState?>()
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -426,39 +488,47 @@ object ModelImporter {
                         "Item" -> {
                             val cls = parser.getAttributeValue(null, "class")
                             if (cls == "MeshPart" || cls == "Part") {
-                                currentClass = cls
-                                name = "${defaultName}_${results.size + 1}"
-                                meshDataB64 = null
-                                sizeX = 2f; sizeY = 2f; sizeZ = 2f
-                                posX = 0f; posY = 0f; posZ = 0f
-                                r = 0.78f; g = 0.80f; b = 0.84f
-                                transparency = 0f
-                                doubleSided = false
+                                itemStack.addLast(
+                                    RobloxItemState(
+                                        cls = cls,
+                                        name = "${defaultName}_${results.size + 1}"
+                                    )
+                                )
+                            } else {
+                                itemStack.addLast(null)
                             }
                         }
-                        "Properties" -> if (currentClass != null) inProperties = true
-                        "Vector3", "CoordinateFrame" -> if (inProperties) {
-                            currentVectorTarget = parser.getAttributeValue(null, "name")
+                        "Properties" -> {
+                            itemStack.lastOrNull()?.let { it.inProperties = true }
                         }
-                        else -> if (inProperties) {
-                            currentPropName = parser.getAttributeValue(null, "name")
-                            val text = runCatching { parser.nextText().trim() }.getOrNull() ?: ""
-                            when {
-                                currentVectorTarget == "size" && tag == "X" -> sizeX = text.toFloatOrNull() ?: sizeX
-                                currentVectorTarget == "size" && tag == "Y" -> sizeY = text.toFloatOrNull() ?: sizeY
-                                currentVectorTarget == "size" && tag == "Z" -> sizeZ = text.toFloatOrNull() ?: sizeZ
-                                currentVectorTarget == "CFrame" && tag == "X" -> posX = text.toFloatOrNull() ?: posX
-                                currentVectorTarget == "CFrame" && tag == "Y" -> posY = text.toFloatOrNull() ?: posY
-                                currentVectorTarget == "CFrame" && tag == "Z" -> posZ = text.toFloatOrNull() ?: posZ
-                                currentPropName == "Name" -> if (text.isNotEmpty()) name = text
-                                currentPropName == "MeshData" -> meshDataB64 = text
-                                currentPropName == "Transparency" -> transparency = text.toFloatOrNull() ?: 0f
-                                currentPropName == "DoubleSided" -> doubleSided = text.equals("true", ignoreCase = true)
-                                currentPropName == "Color3uint8" -> {
-                                    val c = text.toLongOrNull() ?: 0xFFC7CCD6L
-                                    r = ((c shr 16) and 0xFFL) / 255f
-                                    g = ((c shr 8) and 0xFFL) / 255f
-                                    b = (c and 0xFFL) / 255f
+                        "Vector3", "CoordinateFrame" -> {
+                            val top = itemStack.lastOrNull()
+                            if (top != null && top.inProperties) {
+                                top.currentVectorTarget = parser.getAttributeValue(null, "name")
+                            }
+                        }
+                        else -> {
+                            val top = itemStack.lastOrNull()
+                            if (top != null && top.inProperties) {
+                                val propName = parser.getAttributeValue(null, "name")
+                                val text = runCatching { parser.nextText().trim() }.getOrNull() ?: ""
+                                when {
+                                    top.currentVectorTarget == "size" && tag == "X" -> top.sizeX = safeFloat(text, top.sizeX)
+                                    top.currentVectorTarget == "size" && tag == "Y" -> top.sizeY = safeFloat(text, top.sizeY)
+                                    top.currentVectorTarget == "size" && tag == "Z" -> top.sizeZ = safeFloat(text, top.sizeZ)
+                                    top.currentVectorTarget == "CFrame" && tag == "X" -> top.posX = safeFloat(text, top.posX)
+                                    top.currentVectorTarget == "CFrame" && tag == "Y" -> top.posY = safeFloat(text, top.posY)
+                                    top.currentVectorTarget == "CFrame" && tag == "Z" -> top.posZ = safeFloat(text, top.posZ)
+                                    propName == "Name" -> if (text.isNotEmpty()) top.name = text
+                                    propName == "MeshData" -> top.meshDataB64 = text
+                                    propName == "Transparency" -> top.transparency = safeFloat(text, 0f)
+                                    propName == "DoubleSided" -> top.doubleSided = text.equals("true", ignoreCase = true)
+                                    propName == "Color3uint8" -> {
+                                        val c = text.toLongOrNull() ?: 0xFFC7CCD6L
+                                        top.r = ((c shr 16) and 0xFFL) / 255f
+                                        top.g = ((c shr 8) and 0xFFL) / 255f
+                                        top.b = (c and 0xFFL) / 255f
+                                    }
                                 }
                             }
                         }
@@ -466,26 +536,35 @@ object ModelImporter {
                 }
                 XmlPullParser.END_TAG -> {
                     when (parser.name) {
-                        "Vector3", "CoordinateFrame" -> currentVectorTarget = null
-                        "Properties" -> if (inProperties && currentClass != null) {
-                            inProperties = false
-                            val mesh = meshDataB64?.let { decodeRobloxMeshV2(it) }
-                                ?: createBoxMesh(
-                                    abs(sizeX).coerceAtLeast(0.05f),
-                                    abs(sizeY).coerceAtLeast(0.05f),
-                                    abs(sizeZ).coerceAtLeast(0.05f)
+                        "Vector3", "CoordinateFrame" -> {
+                            itemStack.lastOrNull()?.currentVectorTarget = null
+                        }
+                        "Properties" -> {
+                            val top = itemStack.lastOrNull()
+                            if (top != null && top.inProperties) {
+                                top.inProperties = false
+                                val mesh = top.meshDataB64?.let { decodeRobloxMeshV2(it) }
+                                    ?: createBoxMesh(
+                                        abs(top.sizeX).coerceAtLeast(0.05f),
+                                        abs(top.sizeY).coerceAtLeast(0.05f),
+                                        abs(top.sizeZ).coerceAtLeast(0.05f)
+                                    )
+                                results.add(
+                                    ImportedMesh(
+                                        name = top.name,
+                                        mesh = mesh,
+                                        position = Vec3(top.posX, top.posY, top.posZ),
+                                        baseColor = floatArrayOf(top.r, top.g, top.b, 1f - top.transparency.coerceIn(0f, 1f)),
+                                        opacity = (1f - top.transparency).coerceIn(0f, 1f),
+                                        doubleSided = top.doubleSided
+                                    )
                                 )
-                            results.add(
-                                ImportedMesh(
-                                    name = name,
-                                    mesh = mesh,
-                                    position = Vec3(posX, posY, posZ),
-                                    baseColor = floatArrayOf(r, g, b, 1f - transparency.coerceIn(0f, 1f)),
-                                    opacity = (1f - transparency).coerceIn(0f, 1f),
-                                    doubleSided = doubleSided
-                                )
-                            )
-                            currentClass = null
+                            }
+                        }
+                        "Item" -> {
+                            if (itemStack.isNotEmpty()) {
+                                itemStack.removeLast()
+                            }
                         }
                     }
                 }
@@ -495,17 +574,29 @@ object ModelImporter {
         return results
     }
 
-    private fun decodeRobloxMeshV2(base64: String): MeshData? {
+    fun decodeRobloxMeshV2(base64: String): MeshData? {
         val raw = runCatching { Base64.decode(base64, Base64.DEFAULT) }.getOrNull() ?: return null
+        return decodeRobloxMeshV2Bytes(raw)
+    }
+
+    fun decodeRobloxMeshV2Bytes(raw: ByteArray): MeshData? {
         val header = "version 2.00\n".toByteArray(Charsets.US_ASCII)
         if (raw.size < header.size + 16) return null
+        for (i in header.indices) {
+            if (raw[i] != header[i]) return null
+        }
         val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
         buf.position(header.size)
         val sizeofVert = buf.int
         val sizeofFace = buf.int
         val vCount = buf.int
         val fCount = buf.int
-        if (sizeofVert < 32 || sizeofFace < 12 || vCount <= 0 || fCount <= 0) return null
+        if (sizeofVert !in 32..4096 || sizeofFace !in 12..4096) return null
+        if (vCount !in 1..MAX_VERTICES || fCount !in 1..MAX_TRIANGLES) return null
+        val requiredBytes = header.size.toLong() + 16L +
+            vCount.toLong() * sizeofVert.toLong() +
+            fCount.toLong() * sizeofFace.toLong()
+        if (requiredBytes > raw.size.toLong()) return null
 
         val verts = FloatArray(vCount * 3)
         val norms = FloatArray(vCount * 3)
@@ -514,11 +605,15 @@ object ModelImporter {
 
         for (v in 0 until vCount) {
             val p = v * 3
-            verts[p] = buf.float; verts[p + 1] = buf.float; verts[p + 2] = buf.float
-            norms[p] = buf.float; norms[p + 1] = buf.float; norms[p + 2] = buf.float
+            verts[p] = finiteOrZero(buf.float)
+            verts[p + 1] = finiteOrZero(buf.float)
+            verts[p + 2] = finiteOrZero(buf.float)
+            norms[p] = finiteOrZero(buf.float)
+            norms[p + 1] = finiteOrZero(buf.float)
+            norms[p + 2] = finiteOrZero(buf.float)
             val u = v * 2
-            uvs[u] = buf.float
-            uvs[u + 1] = 1f - buf.float
+            uvs[u] = finiteOrZero(buf.float)
+            uvs[u + 1] = 1f - finiteOrZero(buf.float)
             if (extraVertBytes > 0) buf.position(buf.position() + extraVertBytes)
         }
 
@@ -526,14 +621,25 @@ object ModelImporter {
         val extraFaceBytes = sizeofFace - 12
         for (f in 0 until fCount) {
             val base = f * 3
-            inds[base] = buf.int
-            inds[base + 1] = buf.int
-            inds[base + 2] = buf.int
+            val i0 = buf.int
+            val i1 = buf.int
+            val i2 = buf.int
+            if (i0 !in 0 until vCount || i1 !in 0 until vCount || i2 !in 0 until vCount) return null
+            inds[base] = i0
+            inds[base + 1] = i1
+            inds[base + 2] = i2
             if (extraFaceBytes > 0) buf.position(buf.position() + extraFaceBytes)
         }
 
         return MeshData(verts, norms, uvs, inds)
     }
+
+    private fun safeFloat(raw: String, fallback: Float = 0f): Float {
+        val v = raw.toFloatOrNull() ?: return fallback
+        return if (v.isFinite()) v else fallback
+    }
+
+    private fun finiteOrZero(v: Float): Float = if (v.isFinite()) v else 0f
 
     private fun createBoxMesh(sx: Float, sy: Float, sz: Float): MeshData {
         val hx = sx * 0.5f; val hy = sy * 0.5f; val hz = sz * 0.5f
