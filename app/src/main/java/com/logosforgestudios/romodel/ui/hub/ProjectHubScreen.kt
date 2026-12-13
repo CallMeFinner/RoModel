@@ -9,7 +9,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -168,6 +174,7 @@ fun ProjectHubScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var projects by remember { mutableStateOf<List<ProjectMetadata>>(emptyList()) }
+    var isLoadingProjects by remember { mutableStateOf(true) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var activeFilter by remember { mutableStateOf(HubFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
@@ -176,10 +183,19 @@ fun ProjectHubScreen(
     var pendingDeleteProject by remember { mutableStateOf<ProjectMetadata?>(null) }
 
     LaunchedEffect(refreshTrigger) {
-        projects = withContext(Dispatchers.IO) {
-            ProjectStorage.listProjects(context)
-                .sortedByDescending { it.modifiedAtEpochMs }
+        isLoadingProjects = true
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                ProjectStorage.listProjects(context)
+                    .sortedByDescending { it.modifiedAtEpochMs }
+            }
         }
+        loaded.onSuccess { list ->
+            projects = list
+        }.onFailure { err ->
+            snackbarHostState.showSnackbar("Failed to load projects: ${err.message ?: "I/O error"}")
+        }
+        isLoadingProjects = false
     }
 
     val recentThresholdMs = remember(refreshTrigger) {
@@ -211,38 +227,43 @@ fun ProjectHubScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
+        contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { innerPadding ->
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
         ) {
-            StudioBrandSidebar(
-                projectCount = projects.size,
-                recentCount = recentCount,
-                activeFilter = activeFilter,
-                settings = settings,
-                onFilterSelected = { activeFilter = it },
-                onNewProjectClick = { createDialogTemplate = "Blank" },
-                onCycleTheme = {
-                    val nextPreset = when (settings.themePreset) {
-                        ThemePreset.DYNAMIC_MATERIAL_YOU -> ThemePreset.STUDIO_DARK
-                        ThemePreset.STUDIO_DARK -> ThemePreset.AMOLED_DARK
-                        ThemePreset.AMOLED_DARK -> ThemePreset.DYNAMIC_MATERIAL_YOU
-                    }
-                    onSettingsChanged(settings.copy(themePreset = nextPreset))
-                },
-                onToggleUnitSystem = {
-                    val nextUnit = if (settings.unitSystem == UnitSystem.METERS) {
-                        UnitSystem.STUDS
-                    } else {
-                        UnitSystem.METERS
-                    }
-                    onSettingsChanged(settings.copy(unitSystem = nextUnit))
-                },
-                onOpenSettings = onOpenSettings
-            )
+            val sidebarWidth = (maxWidth * 0.27f).coerceIn(184.dp, 224.dp)
+            Row(modifier = Modifier.fillMaxSize()) {
+                StudioBrandSidebar(
+                    sidebarWidth = sidebarWidth,
+                    projectCount = projects.size,
+                    recentCount = recentCount,
+                    activeFilter = activeFilter,
+                    settings = settings,
+                    onFilterSelected = { activeFilter = it },
+                    onNewProjectClick = { createDialogTemplate = "Blank" },
+                    onCycleTheme = {
+                        val nextPreset = when (settings.themePreset) {
+                            ThemePreset.DYNAMIC_MATERIAL_YOU -> ThemePreset.STUDIO_DARK
+                            ThemePreset.STUDIO_DARK -> ThemePreset.AMOLED_DARK
+                            ThemePreset.AMOLED_DARK -> ThemePreset.DYNAMIC_MATERIAL_YOU
+                        }
+                        onSettingsChanged(settings.copy(themePreset = nextPreset))
+                    },
+                    onToggleUnitSystem = {
+                        val nextUnit = if (settings.unitSystem == UnitSystem.METERS) {
+                            UnitSystem.STUDS
+                        } else {
+                            UnitSystem.METERS
+                        }
+                        onSettingsChanged(settings.copy(unitSystem = nextUnit))
+                    },
+                    onOpenSettings = onOpenSettings
+                )
 
             VerticalDivider(
                 thickness = 1.dp,
@@ -255,7 +276,7 @@ fun ProjectHubScreen(
                     .fillMaxHeight()
                     .padding(horizontal = 22.dp, vertical = 14.dp)
             ) {
-                // Only HubTopHeader remains fixed/sticky at the top of the right pane
+
                 HubTopHeader(
                     activeFilter = activeFilter,
                     visibleCount = filteredProjects.size,
@@ -265,7 +286,7 @@ fun ProjectHubScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Unified scrollable canvas for Quick-Start Templates + Saved Projects / Empty State
+
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 244.dp),
                     modifier = Modifier
@@ -319,7 +340,21 @@ fun ProjectHubScreen(
                         }
                     }
 
-                    if (filteredProjects.isEmpty()) {
+                    if (isLoadingProjects && projects.isEmpty()) {
+                        item(
+                            key = "hub_loading_state",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 180.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                    } else if (filteredProjects.isEmpty()) {
                         item(
                             key = "hub_empty_state",
                             span = { GridItemSpan(maxLineSpan) }
@@ -376,6 +411,7 @@ fun ProjectHubScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -388,18 +424,23 @@ fun ProjectHubScreen(
             onConfirmCreate = { projectName, templateName, unitSystem ->
                 createDialogTemplate = null
                 scope.launch {
-                    val createdId = withContext(Dispatchers.IO) {
-                        val scene = ProjectStorage.createProjectFromTemplate(
-                            context = context,
-                            name = projectName,
-                            template = templateName,
-                            unitSystem = unitSystem
-                        )
-                        ProjectStorage.saveProject(context, scene)
-                        scene.metadata.id
+                    val created = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val scene = ProjectStorage.createProjectFromTemplate(
+                                context = context,
+                                name = projectName,
+                                template = templateName,
+                                unitSystem = unitSystem
+                            )
+                            scene.metadata.id
+                        }
                     }
-                    refreshTrigger++
-                    onOpenProject(createdId)
+                    created.onSuccess { createdId ->
+                        refreshTrigger++
+                        onOpenProject(createdId)
+                    }.onFailure { err ->
+                        snackbarHostState.showSnackbar("Could not create project: ${err.message ?: "I/O error"}")
+                    }
                 }
             }
         )
@@ -462,6 +503,7 @@ fun ProjectHubScreen(
 
 @Composable
 private fun StudioBrandSidebar(
+    sidebarWidth: androidx.compose.ui.unit.Dp,
     projectCount: Int,
     recentCount: Int,
     activeFilter: HubFilter,
@@ -475,284 +517,281 @@ private fun StudioBrandSidebar(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
-            .width(240.dp)
+            .width(sidebarWidth)
             .fillMaxHeight()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            // Studio Brand Header with compact Settings button
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(horizontal = 4.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.mipmap.ic_launcher),
-                        contentDescription = "RoModel",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "RoModel",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = if (projectCount == 1) "1 saved scene" else "$projectCount saved scenes",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenSettings)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            ExtendedFloatingActionButton(
-                onClick = onNewProjectClick,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
-                text = {
-                    Text(
-                        text = "New Project",
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+            Column(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .height(44.dp)
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = "WORKSPACE",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
-
-            NavigationDrawerItem(
-                label = {
-                    Text(
-                        text = "All",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (activeFilter == HubFilter.ALL) FontWeight.SemiBold else FontWeight.Medium
-                    )
-                },
-                selected = activeFilter == HubFilter.ALL,
-                onClick = { onFilterSelected(HubFilter.ALL) },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Folder,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
-                badge = {
-                    Text(
-                        text = projectCount.toString(),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                },
-                colors = NavigationDrawerItemDefaults.colors(
-                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    unselectedContainerColor = Color.Transparent
-                ),
-                modifier = Modifier.height(40.dp)
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            NavigationDrawerItem(
-                label = {
-                    Text(
-                        text = "Recent",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (activeFilter == HubFilter.RECENT) FontWeight.SemiBold else FontWeight.Medium
-                    )
-                },
-                selected = activeFilter == HubFilter.RECENT,
-                onClick = { onFilterSelected(HubFilter.RECENT) },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
-                badge = {
-                    Text(
-                        text = recentCount.toString(),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                },
-                colors = NavigationDrawerItemDefaults.colors(
-                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    unselectedContainerColor = Color.Transparent
-                ),
-                modifier = Modifier.height(40.dp)
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                modifier = Modifier.padding(vertical = 6.dp)
-            )
-
-            // Quick Unit Toggle
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onToggleUnitSystem)
+                    .verticalScroll(rememberScrollState())
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Straighten,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Default Units",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = formatUnitLabel(settings.unitSystem),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Theme Quick-Toggle
-            val (themeIcon, themeLabel) = when (settings.themePreset) {
-                ThemePreset.DYNAMIC_MATERIAL_YOU -> Icons.Rounded.Palette to "Material You"
-                ThemePreset.STUDIO_DARK -> Icons.Rounded.DarkMode to "Studio Dark"
-                ThemePreset.AMOLED_DARK -> Icons.Rounded.Contrast to "AMOLED Dark"
-            }
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onCycleTheme)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 ) {
                     Surface(
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(30.dp)
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = themeIcon,
-                                contentDescription = "Toggle Theme",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                        Image(
+                            painter = painterResource(id = R.mipmap.ic_launcher),
+                            contentDescription = "RoModel",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Theme",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "RoModel",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = themeLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            text = if (projectCount == 1) "1 saved scene" else "$projectCount saved scenes",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                ExtendedFloatingActionButton(
+                    onClick = onNewProjectClick,
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "New Project",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = "WORKSPACE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                )
+
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            text = "All",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (activeFilter == HubFilter.ALL) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    selected = activeFilter == HubFilter.ALL,
+                    onClick = { onFilterSelected(HubFilter.ALL) },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    badge = {
+                        Text(
+                            text = projectCount.toString(),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        unselectedContainerColor = Color.Transparent
+                    ),
+                    modifier = Modifier.height(38.dp)
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            text = "Recent",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (activeFilter == HubFilter.RECENT) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    selected = activeFilter == HubFilter.RECENT,
+                    onClick = { onFilterSelected(HubFilter.RECENT) },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    badge = {
+                        Text(
+                            text = recentCount.toString(),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        unselectedContainerColor = Color.Transparent
+                    ),
+                    modifier = Modifier.height(38.dp)
+                )
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onToggleUnitSystem)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Straighten,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Default Units",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = formatUnitLabel(settings.unitSystem),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                val (themeIcon, themeLabel) = when (settings.themePreset) {
+                    ThemePreset.DYNAMIC_MATERIAL_YOU -> Icons.Rounded.Palette to "Material You"
+                    ThemePreset.STUDIO_DARK -> Icons.Rounded.DarkMode to "Studio Dark"
+                    ThemePreset.AMOLED_DARK -> Icons.Rounded.Contrast to "AMOLED Dark"
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onCycleTheme)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = themeIcon,
+                                    contentDescription = "Toggle Theme",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Theme",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = themeLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
+            )
 
-            // Compact Settings Button
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onOpenSettings)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
@@ -844,7 +883,7 @@ private fun HubTopHeader(
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
                 unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
             ),
-            modifier = Modifier.width(300.dp)
+            modifier = Modifier.widthIn(min = 160.dp, max = 280.dp)
         )
     }
 }
@@ -951,7 +990,7 @@ private fun ProjectCard(
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Procedural 3D grid preview banner
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -992,7 +1031,7 @@ private fun ProjectCard(
                     }
                 }
 
-                // Center 3D emblem
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
@@ -1011,7 +1050,7 @@ private fun ProjectCard(
                     }
                 }
 
-                // Unit System Badge
+
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -1255,7 +1294,10 @@ private fun CreateProjectDialog(
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
             ) {
                 OutlinedTextField(
                     value = projectName,

@@ -24,7 +24,14 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -160,7 +167,7 @@ fun StudioScreen(
         viewModel.applySettings(settings)
     }
 
-    // Auto-dismiss status toast after a short delay
+
     LaunchedEffect(state.statusMessage) {
         if (!state.statusMessage.isNullOrBlank()) {
             delay(3200L)
@@ -253,321 +260,381 @@ fun StudioScreen(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Compact Material You Top Studio Bar
-            StudioTopBar(
-                projectName = state.scene.metadata.name,
-                canUndo = state.canUndo,
-                canRedo = state.canRedo,
-                shadingMode = state.shadingMode,
-                showGrid = state.showGrid,
-                showTimeline = state.timelineExpanded,
-                showHierarchy = showHierarchy,
-                showInspector = state.inspectorExpanded,
-                vfxActive = state.vfxEmitters.isNotEmpty(),
-                mcpActive = state.mcpRunning || state.mcpRelayConnected,
-                onBackToHub = onBackToHub,
-                onUndo = { viewModel.undo() },
-                onRedo = { viewModel.redo() },
-                onSelectShading = { viewModel.setShadingMode(it) },
-                onOpenAddDialog = { showAddDialog = true },
-                onOpenVfxDialog = { showVfxDialog = true },
-                onImportModel = { importLauncher.launch(arrayOf("*/*")) },
-                onOpenExportDialog = { showExportDialog = true },
-                onSave = { viewModel.saveProject() },
-                onToggleGrid = { viewModel.toggleGrid() },
-                onOpenMcp = { showMcpDialog = true },
-                onOpenSettings = onOpenSettings,
-                onToggleTimeline = { viewModel.toggleTimeline() },
-                onToggleHierarchy = { showHierarchy = !showHierarchy },
-                onToggleInspector = { viewModel.toggleInspector() },
-                onShowTooltip = { viewModel.showTooltip(it) }
-            )
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+        ) {
+            val totalWidth = maxWidth
+            val totalHeight = maxHeight
+            val hierarchyWidth = (totalWidth * 0.26f).coerceIn(172.dp, 220.dp)
+            val inspectorWidth = (totalWidth * 0.32f).coerceIn(216.dp, 280.dp)
+            val timelineHeight = (totalHeight * 0.30f).coerceIn(124.dp, 156.dp)
 
-            // Main 3-Pane Workspace: Left Hierarchy | Center 3D Viewport | Right Properties
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                // LEFT DOCKED HIERARCHY PANEL (220.dp wide, collapsible)
-                AnimatedVisibility(
-                    visible = showHierarchy,
-                    enter = slideInHorizontally(
-                        initialOffsetX = { -it },
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    ) + fadeIn(tween(150)),
-                    exit = slideOutHorizontally(
-                        targetOffsetX = { -it },
-                        animationSpec = tween(180, easing = FastOutSlowInEasing)
-                    ) + fadeOut(tween(140))
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .width(220.dp)
-                            .fillMaxHeight(),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        tonalElevation = 1.dp
-                    ) {
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            HierarchyExplorerPanel(
-                                state = state,
-                                viewModel = viewModel,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-                            VerticalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                            )
-                        }
-                    }
-                }
+            Column(modifier = Modifier.fillMaxSize()) {
+                StudioTopBar(
+                    projectName = state.scene.metadata.name,
+                    canUndo = state.canUndo,
+                    canRedo = state.canRedo,
+                    shadingMode = state.shadingMode,
+                    showGrid = state.showGrid,
+                    showTimeline = state.timelineExpanded,
+                    showHierarchy = showHierarchy,
+                    showInspector = state.inspectorExpanded,
+                    vfxActive = state.vfxEmitters.isNotEmpty(),
+                    mcpActive = state.mcpRunning || state.mcpRelayConnected,
+                    onBackToHub = onBackToHub,
+                    onUndo = { viewModel.undo() },
+                    onRedo = { viewModel.redo() },
+                    onSelectShading = { viewModel.setShadingMode(it) },
+                    onOpenAddDialog = { showAddDialog = true },
+                    onOpenVfxDialog = { showVfxDialog = true },
+                    onImportModel = { importLauncher.launch(arrayOf("*/*")) },
+                    onOpenExportDialog = { showExportDialog = true },
+                    onSave = { viewModel.saveProject() },
+                    onToggleGrid = { viewModel.toggleGrid() },
+                    onOpenMcp = { showMcpDialog = true },
+                    onOpenSettings = onOpenSettings,
+                    onToggleTimeline = { viewModel.toggleTimeline() },
+                    onToggleHierarchy = { showHierarchy = !showHierarchy },
+                    onToggleInspector = { viewModel.toggleInspector() },
+                    onShowTooltip = { viewModel.showTooltip(it) }
+                )
 
-                // CENTER 3D VIEWPORT
-                Box(
+                Row(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .weight(1f)
-                        .fillMaxHeight()
-                        .clipToBounds()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                 ) {
-                    ViewportView(
-                        scene = state.scene,
-                        selectedNodeId = state.selectedNodeId,
-                        shadingMode = state.shadingMode,
-                        interactionMode = state.interactionMode,
-                        gizmoTool = state.gizmoTool,
-                        showGrid = state.showGrid,
-                        renderer = renderer,
-                        settings = settings,
-                        modifier = Modifier.fillMaxSize(),
-                        onFpsUpdate = { viewModel.setRenderFps(it) },
-                        onSelectNode = { viewModel.selectNode(it) },
-                        onGizmoDrag = { axis, delta, _ -> viewModel.applyGizmoDelta(axis, delta) },
-                        onGizmoDragEnd = { viewModel.commitGizmoDrag() },
-                        onSculptStroke = { _, worldHitPos -> viewModel.applySculptAt(worldHitPos) },
-                        onSculptStrokeEnd = { viewModel.commitSculptStroke() }
-                    )
-
-                    // Live 3D-Projected Particle VFX Overlay (works on both Filament & OpenGL ES)
-                    if (state.vfxEmitters.isNotEmpty()) {
-                        VfxViewportOverlay(
-                            viewModel = viewModel,
-                            renderer = renderer,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    // Top-Left Floating Mode Pill & Stats Chip
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ModeSelectorPill(
-                            mode = state.interactionMode,
-                            onSelectMode = { viewModel.setInteractionMode(it) }
-                        )
-
-                        if (settings.showStatsOverlay) {
-                            ViewportStatsChip(
-                                fps = state.renderFps,
-                                vertexCount = sceneStats.first,
-                                triangleCount = sceneStats.second
-                            )
-                        }
-                    }
-
-                    // Top-Center Floating Status Toast Pill
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = !state.statusMessage.isNullOrBlank(),
-                        enter = fadeIn(tween(160)) + slideInVertically { -it },
-                        exit = fadeOut(tween(180)) + slideOutVertically { -it },
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 10.dp)
-                    ) {
-                        StatusToastPill(message = state.statusMessage.orEmpty())
-                    }
-
-                    // Left-Edge Vertical Floating Tool Strip (Select, Move, Rotate, Scale, Snap)
-                    FloatingToolRail(
-                        gizmoTool = state.gizmoTool,
-                        snapToGrid = state.snapToGrid,
-                        onSelectGizmo = { viewModel.setGizmoTool(it) },
-                        onToggleSnap = {
-                            onSettingsChanged(settings.copy(snapToGrid = !state.snapToGrid))
-                        },
-                        onShowTooltip = { viewModel.showTooltip(it) },
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = 10.dp)
-                    )
-
-                    // Right-Edge Vertical Floating Camera/View Strip (Frame, Reset, Grid, Joystick, Post-FX)
-                    FloatingCameraStrip(
-                        showGrid = state.showGrid,
-                        showJoystick = showJoystick,
-                        postFxActive = state.postProcessSelected ||
-                            (state.inspectorExpanded && state.activeTab == InspectorTab.POST_FX),
-                        onFrameCamera = onFrameCamera,
-                        onResetCamera = { renderer.camera.reset() },
-                        onToggleGrid = { viewModel.toggleGrid() },
-                        onToggleJoystick = { showJoystick = !showJoystick },
-                        onOpenPostFx = { viewModel.selectPostProcess() },
-                        onShowTooltip = { viewModel.showTooltip(it) },
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 10.dp)
-                    )
-
-                    // Bottom-Center Floating Quick-Action Bar
-                    val actionBarBottomPad by animateDpAsState(
-                        targetValue = if (state.timelineExpanded) 160.dp else 12.dp,
-                        animationSpec = tween(180, easing = FastOutSlowInEasing),
-                        label = "actionBarBottomPad"
-                    )
-
-                    // Bottom-Left Roblox-Style Movement Joystick (Forward / Backward / Left / Right / Up / Down)
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showJoystick,
-                        enter = fadeIn(tween(150)),
-                        exit = fadeOut(tween(150)),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 12.dp, bottom = actionBarBottomPad)
-                    ) {
-                        RobloxJoystick(
-                            size = 112.dp,
-                            knobSize = 44.dp,
-                            showVerticalControls = true,
-                            onMoveFrame = { forward, strafe, vertical, dtSec ->
-                                renderer.camera.moveByJoystick(
-                                    forward = forward,
-                                    strafe = strafe,
-                                    vertical = vertical,
-                                    dtSec = dtSec
-                                )
-                            }
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = actionBarBottomPad, start = 12.dp, end = 12.dp)
-                    ) {
-                        if (isEditMode) {
-                            EditModeActionBar(
-                                interactionMode = state.interactionMode,
-                                onSelectSubMode = { viewModel.setInteractionMode(it) },
-                                onMeshOp = { op -> viewModel.runMeshOp(op) },
-                                onShowTooltip = { viewModel.showTooltip(it) }
-                            )
-                        } else if (state.interactionMode == InteractionMode.SCULPT) {
-                            SculptQuickActionBar(
-                                invert = state.sculptInvert,
-                                symmetryX = state.sculptSymmetryX,
-                                onSubdivide = { viewModel.subdivideSelectedForSculpt() },
-                                onToggleInvert = { viewModel.setSculptInvert(!state.sculptInvert) },
-                                onToggleSymmetryX = { viewModel.setSculptSymmetry(x = !state.sculptSymmetryX) },
-                                onUndo = { viewModel.undo() },
-                                onShowTooltip = { viewModel.showTooltip(it) }
-                            )
-                        } else {
-                            ObjectQuickActionBar(
-                                hasSelection = state.selectedNodeId != null,
-                                onDelete = { viewModel.deleteSelected() },
-                                onAdd = { showAddDialog = true },
-                                onDuplicate = { viewModel.duplicateSelected() },
-                                onShowTooltip = { viewModel.showTooltip(it) }
-                            )
-                        }
-                    }
-
-                    // Bottom Sliding Timeline Drawer (GPU-composited translationY + alpha)
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = state.timelineExpanded,
-                        enter = slideInVertically(
-                            initialOffsetY = { it },
+                    AnimatedVisibility(
+                        visible = showHierarchy,
+                        enter = slideInHorizontally(
+                            initialOffsetX = { -it },
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
                                 stiffness = Spring.StiffnessMedium
                             )
                         ) + fadeIn(tween(150)),
-                        exit = slideOutVertically(
-                            targetOffsetY = { it },
+                        exit = slideOutHorizontally(
+                            targetOffsetX = { -it },
                             animationSpec = tween(180, easing = FastOutSlowInEasing)
-                        ) + fadeOut(tween(140)),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .height(152.dp)
+                        ) + fadeOut(tween(140))
                     ) {
                         Surface(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .width(hierarchyWidth)
+                                .fillMaxHeight()
+                                .consumeSurfaceTouches(),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            tonalElevation = 2.dp,
-                            shadowElevation = 6.dp
+                            tonalElevation = 1.dp
                         ) {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                                )
-                                TimelinePanel(
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                HierarchyExplorerPanel(
                                     state = state,
                                     viewModel = viewModel,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                                VerticalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clipToBounds()
+                                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        ) {
+                            val vpWidth = maxWidth
+                            val vpHeight = maxHeight
+                            val compactHud = vpHeight < 340.dp || vpWidth < 520.dp
+                            val joystickSize = if (compactHud) 84.dp else 100.dp
+                            val joystickKnob = if (compactHud) 34.dp else 40.dp
+
+                            ViewportView(
+                                scene = state.scene,
+                                selectedNodeId = state.selectedNodeId,
+                                shadingMode = state.shadingMode,
+                                interactionMode = state.interactionMode,
+                                gizmoTool = state.gizmoTool,
+                                showGrid = state.showGrid,
+                                renderer = renderer,
+                                settings = settings,
+                                modifier = Modifier.fillMaxSize(),
+                                onFpsUpdate = { viewModel.setRenderFps(it) },
+                                onSelectNode = { viewModel.selectNode(it) },
+                                onGizmoDrag = { axis, delta, _ -> viewModel.applyGizmoDelta(axis, delta) },
+                                onGizmoDragEnd = { viewModel.commitGizmoDrag() },
+                                onSculptStroke = { _, worldHitPos -> viewModel.applySculptAt(worldHitPos) },
+                                onSculptStrokeEnd = { viewModel.commitSculptStroke() }
+                            )
+
+                            if (state.vfxEmitters.isNotEmpty()) {
+                                VfxViewportOverlay(
+                                    viewModel = viewModel,
+                                    renderer = renderer,
                                     modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    ) {
+                                        ModeSelectorPill(
+                                            mode = state.interactionMode,
+                                            onSelectMode = { viewModel.setInteractionMode(it) }
+                                        )
+
+                                        if (settings.showStatsOverlay) {
+                                            ViewportStatsChip(
+                                                fps = state.renderFps,
+                                                vertexCount = sceneStats.first,
+                                                triangleCount = sceneStats.second
+                                            )
+                                        }
+                                    }
+
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = !state.statusMessage.isNullOrBlank(),
+                                        enter = fadeIn(tween(160)) + slideInVertically { -it },
+                                        exit = fadeOut(tween(180)) + slideOutVertically { -it }
+                                    ) {
+                                        StatusToastPill(message = state.statusMessage.orEmpty())
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                ) {
+                                    FloatingToolRail(
+                                        gizmoTool = state.gizmoTool,
+                                        snapToGrid = state.snapToGrid,
+                                        onSelectGizmo = { viewModel.setGizmoTool(it) },
+                                        onToggleSnap = {
+                                            onSettingsChanged(settings.copy(snapToGrid = !state.snapToGrid))
+                                        },
+                                        onShowTooltip = { viewModel.showTooltip(it) },
+                                        modifier = Modifier
+                                            .align(Alignment.CenterStart)
+                                            .consumeSurfaceTouches()
+                                    )
+
+                                    FloatingCameraStrip(
+                                        showGrid = state.showGrid,
+                                        showJoystick = showJoystick,
+                                        postFxActive = state.postProcessSelected ||
+                                            (state.inspectorExpanded && state.activeTab == InspectorTab.POST_FX),
+                                        onFrameCamera = onFrameCamera,
+                                        onResetCamera = { renderer.camera.reset() },
+                                        onToggleGrid = { viewModel.toggleGrid() },
+                                        onToggleJoystick = { showJoystick = !showJoystick },
+                                        onOpenPostFx = { viewModel.selectPostProcess() },
+                                        onShowTooltip = { viewModel.showTooltip(it) },
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .consumeSurfaceTouches()
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showJoystick,
+                                        enter = fadeIn(tween(150)),
+                                        exit = fadeOut(tween(150))
+                                    ) {
+                                        RobloxJoystick(
+                                            size = joystickSize,
+                                            knobSize = joystickKnob,
+                                            showVerticalControls = true,
+                                            onMoveFrame = { forward, strafe, vertical, dtSec ->
+                                                renderer.camera.moveByJoystick(
+                                                    forward = forward,
+                                                    strafe = strafe,
+                                                    vertical = vertical,
+                                                    dtSec = dtSec
+                                                )
+                                            }
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .consumeSurfaceTouches(),
+                                        contentAlignment = Alignment.BottomCenter
+                                    ) {
+                                        if (isEditMode) {
+                                            EditModeActionBar(
+                                                interactionMode = state.interactionMode,
+                                                onSelectSubMode = { viewModel.setInteractionMode(it) },
+                                                onMeshOp = { op -> viewModel.runMeshOp(op) },
+                                                onShowTooltip = { viewModel.showTooltip(it) }
+                                            )
+                                        } else if (state.interactionMode == InteractionMode.SCULPT) {
+                                            SculptQuickActionBar(
+                                                invert = state.sculptInvert,
+                                                symmetryX = state.sculptSymmetryX,
+                                                onSubdivide = { viewModel.subdivideSelectedForSculpt() },
+                                                onToggleInvert = { viewModel.setSculptInvert(!state.sculptInvert) },
+                                                onToggleSymmetryX = { viewModel.setSculptSymmetry(x = !state.sculptSymmetryX) },
+                                                onUndo = { viewModel.undo() },
+                                                onShowTooltip = { viewModel.showTooltip(it) }
+                                            )
+                                        } else {
+                                            ObjectQuickActionBar(
+                                                hasSelection = state.selectedNodeId != null,
+                                                onDelete = { viewModel.deleteSelected() },
+                                                onAdd = { showAddDialog = true },
+                                                onDuplicate = { viewModel.duplicateSelected() },
+                                                onShowTooltip = { viewModel.showTooltip(it) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = state.timelineExpanded,
+                            enter = slideInVertically(
+                                initialOffsetY = { it },
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            ) + fadeIn(tween(150)),
+                            exit = slideOutVertically(
+                                targetOffsetY = { it },
+                                animationSpec = tween(180, easing = FastOutSlowInEasing)
+                            ) + fadeOut(tween(140))
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(timelineHeight)
+                                    .consumeSurfaceTouches(),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                tonalElevation = 2.dp,
+                                shadowElevation = 6.dp
+                            ) {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                    )
+                                    TimelinePanel(
+                                        state = state,
+                                        viewModel = viewModel,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = state.inspectorExpanded,
+                        enter = slideInHorizontally(
+                            initialOffsetX = { it },
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ) + fadeIn(tween(150)),
+                        exit = slideOutHorizontally(
+                            targetOffsetX = { it },
+                            animationSpec = tween(180, easing = FastOutSlowInEasing)
+                        ) + fadeOut(tween(140))
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .width(inspectorWidth)
+                                .fillMaxHeight()
+                                .consumeSurfaceTouches(),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            tonalElevation = 1.dp
+                        ) {
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                VerticalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                )
+                                InspectorPanel(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
                                 )
                             }
                         }
                     }
                 }
-
-                // RIGHT DOCKED PROPERTIES PANEL (280.dp wide, collapsible)
-                AnimatedVisibility(
-                    visible = state.inspectorExpanded,
-                    enter = slideInHorizontally(
-                        initialOffsetX = { it },
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    ) + fadeIn(tween(150)),
-                    exit = slideOutHorizontally(
-                        targetOffsetX = { it },
-                        animationSpec = tween(180, easing = FastOutSlowInEasing)
-                    ) + fadeOut(tween(140))
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .width(280.dp)
-                            .fillMaxHeight(),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        tonalElevation = 1.dp
-                    ) {
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            VerticalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                            )
-                            InspectorPanel(
-                                state = state,
-                                viewModel = viewModel,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-                        }
-                    }
-                }
             }
         }
+    }
+
+    state.loadErrorMessage?.let { errMsg ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissLoadError() },
+            title = {
+                Text(
+                    text = "Project Load Error",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = errMsg,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.dismissLoadError()
+                        onBackToHub()
+                    }
+                ) {
+                    Text("Back to Hub")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissLoadError() }) {
+                    Text("Dismiss")
+                }
+            }
+        )
     }
 
     if (showAddDialog) {
@@ -591,7 +658,7 @@ fun StudioScreen(
     if (showExportDialog) {
         ExportRenderDialog(
             onDismiss = { showExportDialog = false },
-            onExport = { formatId -> viewModel.exportScene(formatId) },
+            onExport = { formatId -> viewModel.exportSceneAsync(formatId) },
             onRenderPng = {
                 renderer.requestRenderPng { bitmap ->
                     viewModel.saveRenderedBitmap(bitmap)
@@ -704,7 +771,7 @@ private fun VfxViewportOverlay(
                         cap = StrokeCap.Round
                     )
                 } else if (isAdditive) {
-                    // Outer soft bloom halo + bright hot core
+
                     drawCircle(
                         color = Color(r, g, b, alpha * 0.22f),
                         radius = radiusPx * 2.1f,
@@ -726,7 +793,7 @@ private fun VfxViewportOverlay(
                         center = Offset(sx, sy)
                     )
                 } else {
-                    // Soft volumetric alpha puff (Smoke, etc.)
+
                     drawCircle(
                         color = Color(r, g, b, alpha * 0.26f),
                         radius = radiusPx * 1.45f,
@@ -969,7 +1036,7 @@ private fun McpServerDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 1. One-Tap Cloud Relay (Claude Web/Mobile & ChatGPT)
+
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1090,7 +1157,7 @@ private fun McpServerDialog(
                     }
                 }
 
-                // 2. Local Wi-Fi / ADB Server (Cursor / Desktop Clients)
+
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1287,7 +1354,9 @@ private fun StudioTopBar(
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(end = 2.dp)
+                    modifier = Modifier
+                        .widthIn(max = 160.dp)
+                        .padding(end = 2.dp)
                 )
 
                 VerticalDivider(
@@ -1321,7 +1390,7 @@ private fun StudioTopBar(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
 
-                // All-Icon Shading Mode Segmented Bar (hold any icon to see its name)
+
                 ShadingSegmentedIcons(
                     selected = shadingMode,
                     onSelect = onSelectShading,
@@ -1333,7 +1402,7 @@ private fun StudioTopBar(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
 
-                // All-Icon Primary Actions: Add, VFX, Import, Export, Save
+
                 StudioTooltipIconButton(
                     icon = Icons.Rounded.Add,
                     label = "Add Object",
@@ -1381,7 +1450,7 @@ private fun StudioTopBar(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
 
-                // Right-side panel & workspace toggles
+
                 StudioTooltipIconButton(
                     icon = if (showGrid) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
                     label = "Toggle Grid",
@@ -1579,7 +1648,10 @@ private fun ModeSelectorPill(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     modes.forEachIndexed { idx, (targetMode, title, desc) ->
                         val isSelected = when (targetMode) {
                             InteractionMode.EDIT_FACE -> mode == InteractionMode.EDIT_VERTEX ||
@@ -1660,7 +1732,9 @@ private fun FloatingToolRail(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     ) {
         Column(
-            modifier = Modifier.padding(4.dp),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -1732,7 +1806,9 @@ private fun FloatingCameraStrip(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     ) {
         Column(
-            modifier = Modifier.padding(4.dp),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -1845,7 +1921,9 @@ private fun ObjectQuickActionBar(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2090,4 +2168,15 @@ private fun formatCompactCount(count: Int): String = when {
     count >= 1_000_000 -> String.format("%.1fM", count / 1_000_000f)
     count >= 1_000 -> String.format("%.1fk", count / 1_000f)
     else -> count.toString()
+}
+
+private fun Modifier.consumeSurfaceTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent()
+            for (change in event.changes) {
+                change.consume()
+            }
+        }
+    }
 }
