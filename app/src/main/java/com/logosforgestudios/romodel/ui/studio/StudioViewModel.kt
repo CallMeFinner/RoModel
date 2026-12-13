@@ -1238,7 +1238,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(sculptInvert = invert) }
     }
 
-    fun setSculptSymmetry(x: Boolean = _uiState.value.sculptSymmetryX, y: Boolean = _uiState.value.sculptSymmetryY, z: Boolean = _uiState.value.sculptSymmetryZ) {
+    fun setSculptSymmetry(
+        x: Boolean = _uiState.value.sculptSymmetryX,
+        y: Boolean = _uiState.value.sculptSymmetryY,
+        z: Boolean = _uiState.value.sculptSymmetryZ
+    ) {
         _uiState.update { it.copy(sculptSymmetryX = x, sculptSymmetryY = y, sculptSymmetryZ = z) }
     }
 
@@ -1305,12 +1309,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val maxFrame = computeTotalFrames(clip, state.fps)
         val clamped = frame.coerceIn(0f, maxFrame)
 
-        if (clip != null) {
+        val evaluatedScene = if (clip != null) {
             AnimationEngine.applyClipAtFrame(state.scene, clip, clamped)
+        } else {
+            state.scene
         }
 
         _uiState.update { current ->
             current.copy(
+                scene = evaluatedScene,
                 currentFrame = clamped,
                 sceneVersion = current.sceneVersion + 1
             )
@@ -1353,8 +1360,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val ensured = ensureActiveClip(scene)
             val activeClip = getActiveClip(ensured) ?: return@mutateScene ensured
             val targetNode = ensured.findNode(selectedId) ?: return@mutateScene ensured
-            AnimationEngine.insertKeyframe(activeClip, targetNode, frameInt, EasingType.EASE_IN_OUT)
-            ensured
+            val updatedClip = AnimationEngine.insertKeyframe(
+                clip = activeClip,
+                node = targetNode,
+                frame = frameInt,
+                easing = EasingType.EASE_IN_OUT
+            )
+            ensured.copy(
+                clips = ensured.clips.map { clip ->
+                    if (clip.id == updatedClip.id) updatedClip else clip
+                }
+            )
         }
     }
 
@@ -1372,8 +1388,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             status = "Removed keyframe for \"${target.name}\" at frame $frameInt"
         ) { scene ->
             val activeClip = getActiveClip(scene) ?: return@mutateScene scene
-            AnimationEngine.deleteKeyframe(activeClip, selectedId, frameInt)
-            scene
+            val updatedClip = AnimationEngine.deleteKeyframe(activeClip, selectedId, frameInt)
+            scene.copy(
+                clips = scene.clips.map { clip ->
+                    if (clip.id == updatedClip.id) updatedClip else clip
+                }
+            )
         }
     }
 
@@ -1420,20 +1440,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         nextFrame %= totalFrames.coerceAtLeast(1f)
                     } else {
                         nextFrame = totalFrames
-                        _uiState.update { it.copy(currentFrame = nextFrame, isPlaying = false) }
-                        if (clip != null) {
-                            AnimationEngine.applyClipAtFrame(state.scene, clip, nextFrame)
+                        val finalScene = AnimationEngine.applyClipAtFrame(state.scene, clip, nextFrame)
+                        _uiState.update { current ->
+                            current.copy(
+                                scene = finalScene,
+                                currentFrame = nextFrame,
+                                isPlaying = false,
+                                sceneVersion = current.sceneVersion + 1
+                            )
                         }
                         break
                     }
                 }
 
-                if (clip != null) {
+                val evaluatedScene = if (clip != null) {
                     AnimationEngine.applyClipAtFrame(state.scene, clip, nextFrame)
+                } else {
+                    state.scene
                 }
 
                 _uiState.update { current ->
                     current.copy(
+                        scene = evaluatedScene,
                         currentFrame = nextFrame,
                         sceneVersion = current.sceneVersion + 1
                     )
@@ -1601,13 +1629,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val ensured = ensureActiveClip(scene)
         val clip = getActiveClip(ensured) ?: return ensured
         val node = ensured.findNode(nodeId) ?: return ensured
-        AnimationEngine.insertKeyframe(
+        val updatedClip = AnimationEngine.insertKeyframe(
             clip = clip,
             node = node,
             frame = frame.roundToInt().coerceAtLeast(0),
             easing = EasingType.EASE_IN_OUT
         )
-        return ensured
+        return ensured.copy(
+            clips = ensured.clips.map { existing ->
+                if (existing.id == updatedClip.id) updatedClip else existing
+            }
+        )
     }
 
     private fun ensureActiveClip(scene: StudioScene): StudioScene {
