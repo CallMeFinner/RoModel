@@ -5,6 +5,7 @@ import com.logosforgestudios.romodel.engine.vfx.VfxManager
 import com.logosforgestudios.romodel.engine.vfx.VfxPresets
 import com.logosforgestudios.romodel.engine.vfx.VfxTemplate
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -103,6 +104,9 @@ data class StudioUiState(
     val canRedo: Boolean = false,
     val mcpRunning: Boolean = false,
     val mcpUrl: String = "",
+    val mcpRelayBaseUrl: String = "",
+    val mcpRelayConnected: Boolean = false,
+    val mcpPublicUrl: String = "",
     val mcpRequestCount: Int = 0,
     val mcpLastAction: String? = null,
     val statusMessage: String? = null,
@@ -135,12 +139,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var lastSculptLocalHit: Vec3? = null
     private var previousNonWireframeShading: ShadingMode = ShadingMode.PBR
 
+    private val mcpPrefs by lazy {
+        application.getSharedPreferences(MCP_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
     private val mcpServer by lazy {
-        RoModelMcpServer(this) { running, url, count, lastAction ->
+        RoModelMcpServer(this) { running, localUrl, relayConnected, publicUrl, count, lastAction ->
             _uiState.update { state ->
                 state.copy(
                     mcpRunning = running,
-                    mcpUrl = url,
+                    mcpUrl = localUrl,
+                    mcpRelayConnected = relayConnected,
+                    mcpPublicUrl = publicUrl,
                     mcpRequestCount = count,
                     mcpLastAction = lastAction
                 )
@@ -153,7 +163,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         StudioUiState(
             scene = initialScene,
             selectedNodeId = initialScene.nodes.firstOrNull { it.type == NodeType.MESH }?.id,
-            fps = initialScene.clips.firstOrNull()?.fps ?: DEFAULT_FPS
+            fps = initialScene.clips.firstOrNull()?.fps ?: DEFAULT_FPS,
+            mcpRelayBaseUrl = application.getSharedPreferences(MCP_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_MCP_RELAY_URL, "").orEmpty()
         )
     )
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
@@ -165,7 +177,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     var onRenderViewportRequest: (((Bitmap) -> Unit) -> Unit)? = null
 
     // -------------------------------------------------------------------------
-    // Embedded MCP Server Control
+    // Embedded MCP Server & Cloud Relay Control
     // -------------------------------------------------------------------------
 
     fun toggleMcpServer(port: Int = RoModelMcpServer.DEFAULT_PORT) {
@@ -191,6 +203,44 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             mcpServer.stop()
             setStatus("MCP Server stopped")
+        }
+    }
+
+    fun updateMcpRelayBaseUrl(url: String) {
+        val trimmed = url.trim()
+        mcpPrefs.edit().putString(KEY_MCP_RELAY_URL, trimmed).apply()
+        _uiState.update { it.copy(mcpRelayBaseUrl = trimmed) }
+    }
+
+    fun toggleMcpCloudRelay(relayBaseUrl: String) {
+        if (mcpServer.isRelayConnected) {
+            disconnectMcpCloudRelay()
+        } else {
+            connectMcpCloudRelay(relayBaseUrl)
+        }
+    }
+
+    fun connectMcpCloudRelay(relayBaseUrl: String) {
+        val cleaned = RoModelMcpServer.normalizeBaseUrl(relayBaseUrl)
+        if (cleaned.isEmpty()) {
+            setStatus("Enter your Cloudflare Worker URL first")
+            return
+        }
+        updateMcpRelayBaseUrl(cleaned)
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mcpServer.connectRelay(cleaned)
+            res.onSuccess { publicUrl ->
+                setStatus("Cloud MCP Relay connecting ($publicUrl)")
+            }.onFailure { err ->
+                setStatus("Cloud Relay error: ${err.message ?: "failed"}")
+            }
+        }
+    }
+
+    fun disconnectMcpCloudRelay() {
+        viewModelScope.launch(Dispatchers.IO) {
+            mcpServer.disconnectRelay()
+            setStatus("Cloud MCP Relay disconnected")
         }
     }
 
@@ -1697,7 +1747,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         playbackJob?.cancel()
         playbackJob = null
-        if (_uiState.value.mcpRunning) {
+        if (_uiState.value.mcpRunning || _uiState.value.mcpRelayConnected) {
             runCatching { mcpServer.stop() }
         }
         super.onCleared()
@@ -1915,5 +1965,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         private const val DEFAULT_DURATION_SEC = 4.0f
         private const val MIN_SCALE = 0.001f
         private const val MAX_SCALE = 10_000f
+        private const val MCP_PREFS_NAME = "romodel_mcp_prefs"
+        private const val KEY_MCP_RELAY_URL = "mcp_relay_base_url"
     }
 }

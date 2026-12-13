@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Delete
@@ -72,14 +74,12 @@ import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -248,7 +248,7 @@ fun StudioScreen(
                 showTimeline = state.timelineExpanded,
                 showHierarchy = showHierarchy,
                 showInspector = state.inspectorExpanded,
-                mcpRunning = state.mcpRunning,
+                mcpActive = state.mcpRunning || state.mcpRelayConnected,
                 onBackToHub = onBackToHub,
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
@@ -576,10 +576,14 @@ fun StudioScreen(
     if (showMcpDialog) {
         McpServerDialog(
             running = state.mcpRunning,
-            url = state.mcpUrl,
+            localUrl = state.mcpUrl,
+            relayBaseUrl = state.mcpRelayBaseUrl,
+            relayConnected = state.mcpRelayConnected,
+            publicUrl = state.mcpPublicUrl,
             requestCount = state.mcpRequestCount,
             lastAction = state.mcpLastAction,
-            onToggleServer = { viewModel.toggleMcpServer() },
+            onToggleLocalServer = { viewModel.toggleMcpServer() },
+            onToggleCloudRelay = { urlInput -> viewModel.toggleMcpCloudRelay(urlInput) },
             onShowMessage = { viewModel.showTooltip(it) },
             onDismiss = { showMcpDialog = false }
         )
@@ -589,123 +593,200 @@ fun StudioScreen(
 @Composable
 private fun McpServerDialog(
     running: Boolean,
-    url: String,
+    localUrl: String,
+    relayBaseUrl: String,
+    relayConnected: Boolean,
+    publicUrl: String,
     requestCount: Int,
     lastAction: String?,
-    onToggleServer: () -> Unit,
+    onToggleLocalServer: () -> Unit,
+    onToggleCloudRelay: (String) -> Unit,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    val displayUrl = url.ifBlank { "http://${RoModelMcpServer.getLocalIpAddress()}:${RoModelMcpServer.DEFAULT_PORT}/mcp" }
+    var relayInput by remember(relayBaseUrl) { mutableStateOf(relayBaseUrl) }
+    val displayLocalUrl = localUrl.ifBlank {
+        "http://${RoModelMcpServer.getLocalIpAddress()}:${RoModelMcpServer.DEFAULT_PORT}/mcp"
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
-                imageVector = Icons.Rounded.SmartToy,
+                imageVector = if (relayConnected) Icons.Rounded.Cloud else Icons.Rounded.SmartToy,
                 contentDescription = "RoModel MCP Server",
-                tint = if (running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                tint = if (running || relayConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
         },
         title = {
             Text(
-                text = "RoModel MCP Server",
+                text = "RoModel MCP AI Server",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Connect AI agents (Claude, Cursor, Windsurf, Gemini CLI) directly to your live 3D viewport via Model Context Protocol.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // 1. Cloud HTTPS Relay (Claude Web/Mobile & ChatGPT)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        1.dp,
+                        if (relayConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Cloud Relay (Claude & ChatGPT)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (relayConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (relayConnected) {
+                                        "Connected • Calls: $requestCount"
+                                    } else {
+                                        "Public HTTPS URL via Cloudflare Worker"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = relayConnected,
+                                onCheckedChange = { onToggleCloudRelay(relayInput) }
+                            )
+                        }
 
+                        OutlinedTextField(
+                            value = relayInput,
+                            onValueChange = { relayInput = it },
+                            label = { Text("Cloudflare Worker URL") },
+                            placeholder = { Text("https://romodel-mcp-relay.you.workers.dev") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (publicUrl.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "PUBLIC HTTPS MCP URL",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = publicUrl,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(publicUrl))
+                                    onShowMessage("Copied Public HTTPS MCP URL for Claude / ChatGPT")
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy Public URL (Claude / ChatGPT)")
+                            }
+                        }
+                    }
+                }
+
+                // 2. Local Wi-Fi / ADB Server (Cursor / Desktop Clients)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (running) "Server Active (14 Tools)" else "Server Stopped",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (running) "Calls: $requestCount • ${lastAction ?: "Ready"}" else "Tap switch to start on port ${RoModelMcpServer.DEFAULT_PORT}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Local Wi-Fi / ADB (Cursor / CLI)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (running) "Active • ${lastAction ?: "Ready"}" else "Port ${RoModelMcpServer.DEFAULT_PORT}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = running,
+                                onCheckedChange = { onToggleLocalServer() }
                             )
                         }
-                        Switch(
-                            checked = running,
-                            onCheckedChange = { onToggleServer() }
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
                         Text(
-                            text = "ENDPOINT (Wi-Fi LAN)",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = displayUrl,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "USB ADB: adb forward tcp:8765 tcp:8765 → http://127.0.0.1:8765/mcp",
+                            text = displayLocalUrl,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        OutlinedButton(
+                            onClick = {
+                                val config = RoModelMcpServer.buildClientConfigJson(displayLocalUrl)
+                                clipboard.setText(AnnotatedString(config))
+                                onShowMessage("Copied local MCP JSON config")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copy Local JSON Config")
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            FilledTonalButton(
-                onClick = {
-                    val config = RoModelMcpServer.buildClientConfigJson(displayUrl)
-                    clipboard.setText(AnnotatedString(config))
-                    onShowMessage("Copied MCP config JSON to clipboard")
-                }
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Copy Config")
-            }
-        },
-        dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close")
+                Text("Done")
             }
         }
     )
@@ -787,7 +868,7 @@ private fun StudioTopBar(
     showTimeline: Boolean,
     showHierarchy: Boolean,
     showInspector: Boolean,
-    mcpRunning: Boolean,
+    mcpActive: Boolean,
     onBackToHub: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -959,8 +1040,8 @@ private fun StudioTopBar(
                 )
                 StudioTooltipIconButton(
                     icon = Icons.Rounded.SmartToy,
-                    label = if (mcpRunning) "MCP Server (Active)" else "MCP AI Server",
-                    active = mcpRunning,
+                    label = if (mcpActive) "MCP AI Server (Active)" else "MCP AI Server",
+                    active = mcpActive,
                     useSecondaryAccent = true,
                     iconSizeDp = 19,
                     onClick = onOpenMcp,

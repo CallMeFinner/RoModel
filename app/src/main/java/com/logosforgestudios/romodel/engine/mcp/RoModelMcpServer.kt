@@ -1,5 +1,6 @@
 package com.logosforgestudios.romodel.engine.mcp
 
+import android.util.Base64
 import android.util.Log
 import com.logosforgestudios.romodel.engine.io.CrashLogger
 import com.logosforgestudios.romodel.engine.math.Vec3
@@ -11,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -18,35 +20,73 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.URI
+import java.security.SecureRandom
 import java.util.Locale
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * Embedded Model Context Protocol (MCP) Streamable HTTP Server (protocol 2025-03-26)
- * for RoModel Studio.
+ * + Outbound Cloud WebSocket Relay Client for RoModel Studio.
  *
- * Allows external AI assistants (Claude Desktop, Cursor, Windsurf, Gemini CLI, etc.)
- * to inspect and control the live 3D Filament scene over local Wi-Fi or ADB USB forwarding:
- *   POST http://<phone-ip>:8765/mcp   (JSON-RPC 2.0)
- *   GET  http://<phone-ip>:8765/health
+ * Supports TWO connection modes simultaneously:
+ * 1. Local LAN / USB ADB:
+ *      POST http://<phone-ip>:8765/mcp
+ * 2. Cloud HTTPS Relay (for Claude Web/Mobile & ChatGPT):
+ *      Phone connects outbound via WSS to Cloudflare Worker Durable Object:
+ *        wss://<worker>/ws/<SESSION_CODE>
+ *      Claude/ChatGPT connects to:
+ *        https://<worker>/mcp/<SESSION_CODE>
  *
- * Zero third-party networking dependencies (uses Android's built-in ServerSocket + org.json).
+ * Zero third-party networking dependencies.
  */
 class RoModelMcpServer(
     private val viewModel: StudioViewModel,
-    private val onStatusUpdate: (running: Boolean, url: String, requestCount: Int, lastAction: String?) -> Unit
+    private val onStatusUpdate: (
+        running: Boolean,
+        localUrl: String,
+        relayConnected: Boolean,
+        publicUrl: String,
+        requestCount: Int,
+        lastAction: String?
+    ) -> Unit
 ) {
     companion object {
         private const val TAG = "RoModelMCP"
         const val DEFAULT_PORT = 8765
         private const val PROTOCOL_VERSION = "2025-03-26"
         private const val SERVER_NAME = "romodel-mcp"
-        private const val SERVER_VERSION = "1.0.0"
+        private const val SERVER_VERSION = "1.1.0"
+        private const val SESSION_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+        fun generateSessionCode(length: Int = 6): String {
+            val rng = SecureRandom()
+            return buildString(length) {
+                repeat(length) {
+                    append(SESSION_ALPHABET[rng.nextInt(SESSION_ALPHABET.length)])
+                }
+            }
+        }
+
+        fun normalizeBaseUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return ""
+            return when {
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                    trimmed.startsWith("http://", ignoreCase = true) -> trimmed
+                trimmed.startsWith("wss://", ignoreCase = true) -> "https://" + trimmed.substring(6)
+                trimmed.startsWith("ws://", ignoreCase = true) -> "http://" + trimmed.substring(5)
+                else -> "https://$trimmed"
+            }
+        }
 
         fun getLocalIpAddress(): String {
             return runCatching {
@@ -81,9 +121,17 @@ class RoModelMcpServer(
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
     private var acceptJob: Job? = null
+    private var relayJob: Job? = null
+    private var relaySocket: Socket? = null
+    private val wsWriteLock = Any()
+    private val rng = SecureRandom()
 
     @Volatile
     var isRunning: Boolean = false
+        private set
+
+    @Volatile
+    var isRelayConnected: Boolean = false
         private set
 
     @Volatile
@@ -91,15 +139,49 @@ class RoModelMcpServer(
         private set
 
     @Volatile
+    var sessionCode: String = generateSessionCode()
+        private set
+
+    @Volatile
+    private var relayBaseUrl: String = ""
+
+    @Volatile
     private var requestCount: Int = 0
 
     @Volatile
     private var lastAction: String? = null
 
-    fun currentUrl(): String = "http://${getLocalIpAddress()}:$port/mcp"
+    fun currentLocalUrl(): String = if (isRunning) "http://${getLocalIpAddress()}:$port/mcp" else ""
+
+    fun currentPublicUrl(): String {
+        val base = normalizeBaseUrl(relayBaseUrl)
+        return if (base.isNotEmpty()) "$base/mcp/$sessionCode" else ""
+    }
+
+    private fun ensureScope(): CoroutineScope {
+        val existing = scope
+        if (existing != null && existing.isActive) return existing
+        return CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scope = it }
+    }
+
+    private fun emitStatus(action: String? = lastAction) {
+        lastAction = action
+        onStatusUpdate(
+            isRunning,
+            currentLocalUrl(),
+            isRelayConnected,
+            currentPublicUrl(),
+            requestCount,
+            lastAction
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Local LAN HTTP Server Lifecycle
+    // -------------------------------------------------------------------------
 
     fun start(listenPort: Int = DEFAULT_PORT): Result<String> {
-        if (isRunning) return Result.success(currentUrl())
+        if (isRunning) return Result.success(currentLocalUrl())
         return runCatching {
             val socket = ServerSocket(listenPort)
             socket.reuseAddress = true
@@ -107,13 +189,12 @@ class RoModelMcpServer(
             port = listenPort
             isRunning = true
 
-            val newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            scope = newScope
-            val url = currentUrl()
-            CrashLogger.log("MCP Server started at $url")
-            onStatusUpdate(true, url, requestCount, "Listening on port $listenPort")
+            val s = ensureScope()
+            val url = currentLocalUrl()
+            CrashLogger.log("MCP Local Server started at $url")
+            emitStatus("Listening on port $listenPort")
 
-            acceptJob = newScope.launch {
+            acceptJob = s.launch {
                 while (isActive && isRunning) {
                     try {
                         val client = socket.accept()
@@ -129,7 +210,7 @@ class RoModelMcpServer(
         }.onFailure { err ->
             isRunning = false
             CrashLogger.recordError(viewModel.getApplication(), "MCP Server Start Failed", err)
-            onStatusUpdate(false, "", requestCount, "Start failed: ${err.message}")
+            emitStatus("Start failed: ${err.message}")
         }
     }
 
@@ -139,14 +220,252 @@ class RoModelMcpServer(
         serverSocket = null
         acceptJob?.cancel()
         acceptJob = null
+        disconnectRelay()
         scope?.cancel()
         scope = null
         CrashLogger.log("MCP Server stopped")
-        onStatusUpdate(false, "", requestCount, "Stopped")
+        emitStatus("Stopped")
     }
 
     // -------------------------------------------------------------------------
-    // Lightweight HTTP/1.1 Transport
+    // Outbound Cloud WebSocket Relay Client (RFC 6455 over TLS, zero deps)
+    // -------------------------------------------------------------------------
+
+    fun connectRelay(rawBaseUrl: String, customSessionCode: String? = null): Result<String> {
+        val normalized = normalizeBaseUrl(rawBaseUrl)
+        if (normalized.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter your Cloudflare Worker URL first"))
+        }
+        if (!customSessionCode.isNullOrBlank()) {
+            sessionCode = customSessionCode.trim().uppercase(Locale.US)
+        }
+        relayBaseUrl = normalized
+        disconnectRelay(silent = true)
+
+        val publicUrl = currentPublicUrl()
+        val s = ensureScope()
+        emitStatus("Connecting cloud relay...")
+
+        relayJob = s.launch {
+            var backoffMs = 1500L
+            while (isActive) {
+                try {
+                    runRelayConnection(normalized, sessionCode)
+                    backoffMs = 1500L
+                } catch (e: Throwable) {
+                    if (!isActive) break
+                    isRelayConnected = false
+                    Log.w(TAG, "Cloud relay disconnected: ${e.message}")
+                    emitStatus("Relay reconnecting: ${e.message?.take(48) ?: "offline"}")
+                }
+                if (!isActive) break
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2L).coerceAtMost(15_000L)
+            }
+        }
+        return Result.success(publicUrl)
+    }
+
+    fun disconnectRelay(silent: Boolean = false) {
+        relayJob?.cancel()
+        relayJob = null
+        isRelayConnected = false
+        runCatching { relaySocket?.close() }
+        relaySocket = null
+        if (!silent) {
+            CrashLogger.log("MCP Cloud Relay disconnected")
+            emitStatus("Cloud relay disconnected")
+        }
+    }
+
+    private suspend fun runRelayConnection(baseHttpsUrl: String, code: String) {
+        val uri = URI(baseHttpsUrl)
+        val isTls = uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("wss", ignoreCase = true)
+        val host = uri.host ?: error("Invalid relay host")
+        val targetPort = if (uri.port > 0) uri.port else if (isTls) 443 else 80
+        val basePath = uri.rawPath.orEmpty().trimEnd('/')
+        val wsPath = "$basePath/ws/$code"
+
+        val sock: Socket = if (isTls) {
+            (SSLSocketFactory.getDefault().createSocket(host, targetPort) as SSLSocket).apply {
+                soTimeout = 60_000
+                startHandshake()
+            }
+        } else {
+            Socket(host, targetPort).apply {
+                soTimeout = 60_000
+            }
+        }
+        relaySocket = sock
+
+        try {
+            val out = sock.getOutputStream()
+            val input = BufferedInputStream(sock.getInputStream())
+
+            // RFC 6455 HTTP/1.1 WebSocket Upgrade Handshake
+            val keyBytes = ByteArray(16).also { rng.nextBytes(it) }
+            val secKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
+            val hostHeader = if ((isTls && targetPort == 443) || (!isTls && targetPort == 80)) host else "$host:$targetPort"
+            val handshake = buildString {
+                append("GET ").append(wsPath).append(" HTTP/1.1\r\n")
+                append("Host: ").append(hostHeader).append("\r\n")
+                append("Upgrade: websocket\r\n")
+                append("Connection: Upgrade\r\n")
+                append("Sec-WebSocket-Key: ").append(secKey).append("\r\n")
+                append("Sec-WebSocket-Version: 13\r\n")
+                append("User-Agent: RoModel-Android-MCP/1.1\r\n\r\n")
+            }
+            out.write(handshake.toByteArray(Charsets.US_ASCII))
+            out.flush()
+
+            val statusLine = readLine(input) ?: error("Relay closed during handshake")
+            if (!statusLine.contains("101")) {
+                error("WebSocket upgrade rejected: $statusLine")
+            }
+            while (true) {
+                val h = readLine(input) ?: break
+                if (h.isEmpty()) break
+            }
+
+            isRelayConnected = true
+            CrashLogger.log("MCP Cloud Relay connected: ${currentPublicUrl()}")
+            emitStatus("Cloud connected ($code)")
+
+            val pingJob = scope?.launch {
+                while (isActive && isRelayConnected) {
+                    delay(20_000L)
+                    runCatching {
+                        sendWsTextFrame(out, """{"type":"ping"}""")
+                    }.onFailure { break }
+                }
+            }
+
+            try {
+                val dataIn = DataInputStream(input)
+                val fragmentBuf = ByteArrayOutputStream()
+                while (isRelayConnected && !sock.isClosed) {
+                    val b0 = dataIn.read()
+                    if (b0 == -1) break
+                    val b1 = dataIn.read()
+                    if (b1 == -1) break
+
+                    val fin = (b0 and 0x80) != 0
+                    val opcode = b0 and 0x0F
+                    val masked = (b1 and 0x80) != 0
+                    var payloadLen = (b1 and 0x7F).toLong()
+                    if (payloadLen == 126L) {
+                        payloadLen = dataIn.readUnsignedShort().toLong()
+                    } else if (payloadLen == 127L) {
+                        payloadLen = dataIn.readLong()
+                    }
+                    if (payloadLen < 0 || payloadLen > 4_000_000L) {
+                        error("Oversized WebSocket frame: $payloadLen")
+                    }
+
+                    val maskKey = if (masked) ByteArray(4).also { dataIn.readFully(it) } else null
+                    val payload = ByteArray(payloadLen.toInt())
+                    if (payload.isNotEmpty()) {
+                        dataIn.readFully(payload)
+                        if (maskKey != null) {
+                            for (i in payload.indices) {
+                                payload[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
+                            }
+                        }
+                    }
+
+                    when (opcode) {
+                        0x8 -> break // Close
+                        0x9 -> sendWsControlFrame(out, 0xA, payload) // Ping -> Pong
+                        0xA -> Unit // Pong
+                        0x1, 0x0 -> {
+                            fragmentBuf.write(payload)
+                            if (fin) {
+                                val text = fragmentBuf.toString("UTF-8")
+                                fragmentBuf.reset()
+                                scope?.launch {
+                                    handleRelayPayload(out, text)
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                pingJob?.cancel()
+            }
+        } finally {
+            isRelayConnected = false
+            runCatching { sock.close() }
+            if (relaySocket === sock) relaySocket = null
+        }
+    }
+
+    private suspend fun handleRelayPayload(out: OutputStream, text: String) {
+        val envelope = runCatching { JSONObject(text) }.getOrNull() ?: return
+        if (envelope.optString("type") == "pong") return
+        val relayId = envelope.optString("relayId", "")
+        val body = envelope.optString("body", "")
+        if (relayId.isEmpty() || body.isEmpty()) return
+
+        val rpcResponse = handleJsonRpc(body)
+        val reply = JSONObject().apply {
+            put("relayId", relayId)
+            if (rpcResponse == null) {
+                put("status", 202)
+                put("body", "")
+            } else {
+                put("status", 200)
+                put("body", rpcResponse.toString())
+            }
+        }
+        runCatching {
+            sendWsTextFrame(out, reply.toString())
+        }.onFailure { err ->
+            Log.w(TAG, "Failed sending relay response: ${err.message}")
+        }
+    }
+
+    private fun sendWsTextFrame(out: OutputStream, text: String) {
+        sendWsFrame(out, 0x1, text.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun sendWsControlFrame(out: OutputStream, opcode: Int, payload: ByteArray) {
+        sendWsFrame(out, opcode, payload)
+    }
+
+    private fun sendWsFrame(out: OutputStream, opcode: Int, payload: ByteArray) {
+        synchronized(wsWriteLock) {
+            val mask = ByteArray(4).also { rng.nextBytes(it) }
+            val header = ByteArrayOutputStream(14)
+            header.write(0x80 or (opcode and 0x0F))
+            val len = payload.size
+            when {
+                len <= 125 -> header.write(0x80 or len)
+                len <= 65535 -> {
+                    header.write(0x80 or 126)
+                    header.write((len ushr 8) and 0xFF)
+                    header.write(len and 0xFF)
+                }
+                else -> {
+                    header.write(0x80 or 127)
+                    val len64 = len.toLong()
+                    for (shift in 56 downTo 0 step 8) {
+                        header.write(((len64 ushr shift) and 0xFFL).toInt())
+                    }
+                }
+            }
+            header.write(mask)
+            val maskedPayload = ByteArray(len)
+            for (i in 0 until len) {
+                maskedPayload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+            }
+            out.write(header.toByteArray())
+            if (len > 0) out.write(maskedPayload)
+            out.flush()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Lightweight Local HTTP/1.1 Transport
     // -------------------------------------------------------------------------
 
     private suspend fun handleClient(client: Socket) {
@@ -185,6 +504,7 @@ class RoModelMcpServer(
                     put("version", SERVER_VERSION)
                     put("protocol", PROTOCOL_VERSION)
                     put("endpoint", "/mcp")
+                    put("relayConnected", isRelayConnected)
                     put("requests", requestCount)
                 }
                 writeHttpResponse(output, 200, "OK", health.toString())
@@ -213,7 +533,6 @@ class RoModelMcpServer(
 
             val rpcResponse = handleJsonRpc(bodyText)
             if (rpcResponse == null) {
-                // JSON-RPC notification (no id) -> 202 Accepted
                 writeHttpResponse(output, 202, "Accepted", "", "application/json")
             } else {
                 writeHttpResponse(output, 200, "OK", rpcResponse.toString())
@@ -264,7 +583,7 @@ class RoModelMcpServer(
     }
 
     // -------------------------------------------------------------------------
-    // MCP JSON-RPC 2.0 Router
+    // MCP JSON-RPC 2.0 Router (Shared by Local HTTP & Cloud Relay)
     // -------------------------------------------------------------------------
 
     private suspend fun handleJsonRpc(rawJson: String): JSONObject? {
@@ -278,7 +597,6 @@ class RoModelMcpServer(
         val params = req.optJSONObject("params") ?: JSONObject()
 
         if (!hasId) {
-            // Notification (e.g. notifications/initialized)
             return null
         }
 
@@ -313,8 +631,7 @@ class RoModelMcpServer(
                 dispatchStudioTool(toolName, args)
             }
             requestCount++
-            lastAction = toolName
-            onStatusUpdate(isRunning, currentUrl(), requestCount, "Ran $toolName")
+            emitStatus("Ran $toolName")
 
             val content = JSONArray().put(
                 JSONObject().apply {
