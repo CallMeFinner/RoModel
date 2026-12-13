@@ -14,7 +14,11 @@ import com.logosforgestudios.romodel.engine.anim.AnimationEngine
 import com.logosforgestudios.romodel.engine.io.CrashLogger
 import com.logosforgestudios.romodel.engine.io.ModelExchange
 import com.logosforgestudios.romodel.engine.io.ModelImporter
+import com.logosforgestudios.romodel.engine.io.ProjectLoadResult
 import com.logosforgestudios.romodel.engine.io.ProjectStorage
+import com.logosforgestudios.romodel.engine.scene.VfxEmitterRecord
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.logosforgestudios.romodel.engine.mcp.RoModelMcpServer
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.mesh.Axis
@@ -120,7 +124,9 @@ data class StudioUiState(
     val mcpRequestCount: Int = 0,
     val mcpLastAction: String? = null,
     val statusMessage: String? = null,
-    val sceneVersion: Int = 0
+    val sceneVersion: Int = 0,
+    val isDirty: Boolean = false,
+    val loadErrorMessage: String? = null
 ) {
     val showInspector: Boolean
         get() = inspectorExpanded
@@ -143,15 +149,21 @@ data class StudioUiState(
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val undoManager = UndoManager()
+    private val saveMutex = Mutex()
     private var playbackJob: Job? = null
+    private var loadJob: Job? = null
+    private var autosaveJob: Job? = null
+    private var autosaveIntervalSec: Int = 120
+    private var loadedProjectCorrupt: Boolean = false
+    private var mcpServerCreated: Boolean = false
     private var gizmoDragUndoCaptured = false
     private var sculptStrokeUndoCaptured = false
     private var lastSculptLocalHit: Vec3? = null
     private var previousNonWireframeShading: ShadingMode = ShadingMode.PBR
 
-    /** Scene-level VFX particle engine (Fire, Smoke, Sparkle, Explosion, Rain). */
+
     val vfxManager = VfxManager()
-    private val vfxAttachments = LinkedHashMap<String, String>() // emitterId -> nodeId
+    private val vfxAttachments = LinkedHashMap<String, String>()
 
     private val mcpPrefs = application.getSharedPreferences(MCP_PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -168,6 +180,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
 
     private val mcpServer by lazy {
+        mcpServerCreated = true
         RoModelMcpServer(this, initialSessionCode) { running, localUrl, relayConnected, publicUrl, count, lastAction ->
             _uiState.update { state ->
                 state.copy(
@@ -195,15 +208,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     )
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
-    /** Optional hook registered by the active viewport to frame the camera on demand. */
+
     var onFrameCameraRequest: (() -> Unit)? = null
 
-    /** Optional hook registered by the active viewport to capture a GLES3 framebuffer PNG. */
+
     var onRenderViewportRequest: (((Bitmap) -> Unit) -> Unit)? = null
 
-    // -------------------------------------------------------------------------
-    // VFX Particle System Control
-    // -------------------------------------------------------------------------
 
     fun addVfxPreset(
         presetName: String,
@@ -243,7 +253,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         vfxManager.play(emitterId)
         publishVfxState()
-        setStatus("Spawned ${template.name} VFX")
+        syncVfxEmittersToScene(undoLabel = "Add ${template.name} VFX", status = "Spawned ${template.name} VFX")
         return emitterId
     }
 
@@ -255,28 +265,84 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             vfxManager.play(emitterId)
         }
         publishVfxState()
+        syncVfxEmittersToScene(undoLabel = null)
+    }
+
+    fun pauseVfxEmitter(emitterId: String) {
+        val emitter = vfxManager.getEmitter(emitterId) ?: return
+        if (emitter.isPlaying) {
+            vfxManager.pause(emitterId)
+            publishVfxState()
+            syncVfxEmittersToScene(undoLabel = null)
+        }
     }
 
     fun replayVfxEmitter(emitterId: String) {
         vfxManager.play(emitterId)
         publishVfxState()
+        syncVfxEmittersToScene(undoLabel = null)
     }
 
     fun removeVfxEmitter(emitterId: String) {
         vfxManager.removeEmitter(emitterId)
         vfxAttachments.remove(emitterId)
         publishVfxState()
-        setStatus("Removed VFX emitter")
+        syncVfxEmittersToScene(undoLabel = "Remove VFX", status = "Removed VFX emitter")
     }
 
     fun clearAllVfx() {
         vfxManager.clear()
         vfxAttachments.clear()
         publishVfxState()
-        setStatus("Cleared all VFX emitters")
+        syncVfxEmittersToScene(undoLabel = "Clear All VFX", status = "Cleared all VFX emitters")
     }
 
-    /** Called every frame by the viewport VFX overlay on the Main thread. */
+    private fun resolveVfxTemplate(presetName: String): VfxTemplate? {
+        return when (presetName.trim().lowercase(Locale.US)) {
+            "fire" -> VfxPresets.fire()
+            "smoke" -> VfxPresets.smoke()
+            "sparkle", "sparkles", "sparks" -> VfxPresets.sparkle()
+            "explosion", "boom" -> VfxPresets.explosion()
+            "rain" -> VfxPresets.rain()
+            else -> null
+        }
+    }
+
+    private fun syncVfxEmittersToScene(undoLabel: String?, status: String? = null) {
+        val records = vfxManager.allEmitters().map { e ->
+            VfxEmitterRecord(
+                id = e.id,
+                presetName = e.template.name,
+                position = Vec3(e.worldPosition.x, e.worldPosition.y, e.worldPosition.z),
+                attachedNodeId = vfxAttachments[e.id],
+                isPlaying = e.isPlaying
+            )
+        }
+        mutateScene(undoLabel = undoLabel, status = status) { scene ->
+            scene.copy(vfxEmitters = records)
+        }
+    }
+
+    private fun hydrateVfxFromScene(scene: StudioScene) {
+        vfxManager.clear()
+        vfxAttachments.clear()
+        for (record in scene.vfxEmitters) {
+            val template = resolveVfxTemplate(record.presetName) ?: continue
+            val emitterId = vfxManager.createEmitter(template, record.position)
+            val attachId = record.attachedNodeId?.takeIf { scene.findNode(it) != null }
+            if (attachId != null) {
+                vfxAttachments[emitterId] = attachId
+            }
+            if (record.isPlaying) {
+                vfxManager.play(emitterId)
+            } else {
+                vfxManager.pause(emitterId)
+            }
+        }
+        publishVfxState()
+    }
+
+
     fun updateVfx(dtSec: Float) {
         if (vfxManager.allEmitters().isEmpty()) return
         val scene = _uiState.value.scene
@@ -308,9 +374,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(vfxEmitters = summaries) }
     }
 
-    // -------------------------------------------------------------------------
-    // Embedded MCP Server & Cloud Relay Control
-    // -------------------------------------------------------------------------
 
     fun toggleMcpServer(port: Int = RoModelMcpServer.DEFAULT_PORT) {
         if (mcpServer.isRunning) {
@@ -399,71 +462,132 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         setStatus("Generated new MCP session code: $newCode")
     }
 
-    // -------------------------------------------------------------------------
-    // Project Persistence
-    // -------------------------------------------------------------------------
 
     fun loadProject(projectId: String) {
+        loadJob?.cancel()
         stopPlayback()
         gizmoDragUndoCaptured = false
         sculptStrokeUndoCaptured = false
+        lastSculptLocalHit = null
         undoManager.clear()
         vfxManager.clear()
         vfxAttachments.clear()
 
-        viewModelScope.launch {
-            val loaded = withContext(Dispatchers.IO) {
+        loadJob = viewModelScope.launch {
+            val loadResult = withContext(Dispatchers.IO) {
                 runCatching {
-                    ProjectStorage.loadProject(getApplication<Application>(), projectId)
-                }.getOrNull()
+                    ProjectStorage.loadProjectDetailed(getApplication<Application>(), projectId)
+                }.getOrElse { err ->
+                    ProjectLoadResult.Corrupt(projectId, err.message ?: err.javaClass.simpleName)
+                }
             }
 
-            val resolvedScene = ensureActiveClip(
-                loaded ?: createStarterScene(projectId = projectId)
-            )
-            val firstSelectable = resolvedScene.nodes.firstOrNull { it.type == NodeType.MESH }?.id
-                ?: resolvedScene.nodes.firstOrNull()?.id
-            val clipFps = getActiveClip(resolvedScene)?.fps?.coerceIn(1, 120) ?: DEFAULT_FPS
-
-            _uiState.update { state ->
-                state.copy(
-                    scene = resolvedScene,
-                    selectedNodeId = firstSelectable,
-                    currentFrame = 0f,
-                    isPlaying = false,
-                    fps = clipFps,
-                    vfxEmitters = emptyList(),
-                    canUndo = undoManager.canUndo,
-                    canRedo = undoManager.canRedo,
-                    statusMessage = if (loaded != null) {
-                        "Loaded \"${resolvedScene.metadata.name}\""
-                    } else {
-                        "Created new studio scene"
-                    },
-                    sceneVersion = state.sceneVersion + 1
-                )
+            when (loadResult) {
+                is ProjectLoadResult.Success -> {
+                    loadedProjectCorrupt = false
+                    val resolvedScene = ensureActiveClip(loadResult.scene)
+                    val firstSelectable = resolvedScene.nodes.firstOrNull { it.type == NodeType.MESH }?.id
+                        ?: resolvedScene.nodes.firstOrNull()?.id
+                    val clipFps = getActiveClip(resolvedScene)?.fps?.coerceIn(1, 120) ?: DEFAULT_FPS
+                    hydrateVfxFromScene(resolvedScene)
+                    _uiState.update { state ->
+                        state.copy(
+                            scene = resolvedScene,
+                            selectedNodeId = firstSelectable,
+                            currentFrame = 0f,
+                            isPlaying = false,
+                            fps = clipFps,
+                            canUndo = undoManager.canUndo,
+                            canRedo = undoManager.canRedo,
+                            isDirty = false,
+                            loadErrorMessage = null,
+                            statusMessage = "Loaded \"${resolvedScene.metadata.name}\"",
+                            sceneVersion = state.sceneVersion + 1
+                        )
+                    }
+                }
+                is ProjectLoadResult.NotFound -> {
+                    loadedProjectCorrupt = false
+                    val resolvedScene = ensureActiveClip(createStarterScene(projectId = projectId))
+                    val firstSelectable = resolvedScene.nodes.firstOrNull { it.type == NodeType.MESH }?.id
+                        ?: resolvedScene.nodes.firstOrNull()?.id
+                    val clipFps = getActiveClip(resolvedScene)?.fps?.coerceIn(1, 120) ?: DEFAULT_FPS
+                    _uiState.update { state ->
+                        state.copy(
+                            scene = resolvedScene,
+                            selectedNodeId = firstSelectable,
+                            currentFrame = 0f,
+                            isPlaying = false,
+                            fps = clipFps,
+                            vfxEmitters = emptyList(),
+                            canUndo = undoManager.canUndo,
+                            canRedo = undoManager.canRedo,
+                            isDirty = false,
+                            loadErrorMessage = null,
+                            statusMessage = "Created new studio scene",
+                            sceneVersion = state.sceneVersion + 1
+                        )
+                    }
+                }
+                is ProjectLoadResult.Corrupt -> {
+                    loadedProjectCorrupt = true
+                    val safeScene = ensureActiveClip(createStarterScene(projectId = "recovery_${UUID.randomUUID()}"))
+                    val errorText = "Could not load \"${loadResult.fileName}\": ${loadResult.message}. Original file was left untouched."
+                    _uiState.update { state ->
+                        state.copy(
+                            scene = safeScene,
+                            selectedNodeId = safeScene.nodes.firstOrNull { it.type == NodeType.MESH }?.id,
+                            currentFrame = 0f,
+                            isPlaying = false,
+                            vfxEmitters = emptyList(),
+                            canUndo = false,
+                            canRedo = false,
+                            isDirty = false,
+                            loadErrorMessage = errorText,
+                            statusMessage = errorText,
+                            sceneVersion = state.sceneVersion + 1
+                        )
+                    }
+                }
             }
         }
     }
 
-    fun saveProject() {
-        val snapshot = _uiState.value.scene.let { current ->
-            current.copy(
-                metadata = current.metadata.copy(
-                    modifiedAtEpochMs = System.currentTimeMillis()
-                )
-            )
-        }
-        _uiState.update { it.copy(scene = snapshot) }
+    fun dismissLoadError() {
+        _uiState.update { it.copy(loadErrorMessage = null) }
+    }
 
+    fun saveProject() {
         viewModelScope.launch {
+            saveProjectAndAwait()
+        }
+    }
+
+    suspend fun saveProjectAndAwait(): Boolean {
+        if (loadedProjectCorrupt) {
+            setStatus("Cannot overwrite corrupt project file; export or create a new project")
+            return false
+        }
+        return saveMutex.withLock {
+            val stateBefore = _uiState.value
+            val versionBefore = stateBefore.sceneVersion
+            val snapshot = stateBefore.scene.deepCopy().let { current ->
+                current.copy(
+                    metadata = current.metadata.copy(
+                        modifiedAtEpochMs = System.currentTimeMillis()
+                    )
+                )
+            }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     ProjectStorage.saveProject(getApplication<Application>(), snapshot)
                 }
             }
             _uiState.update { state ->
+                val stillClean = result.isSuccess && state.sceneVersion == versionBefore
                 state.copy(
+                    scene = if (stillClean) snapshot else state.scene,
+                    isDirty = if (stillClean) false else state.isDirty,
                     statusMessage = if (result.isSuccess) {
                         "Saved \"${snapshot.metadata.name}\""
                     } else {
@@ -471,12 +595,48 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             }
+            result.isSuccess
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Outliner & Hierarchy Management
-    // -------------------------------------------------------------------------
+    fun autosaveIfDirty() {
+        if (loadedProjectCorrupt || !_uiState.value.isDirty) return
+        viewModelScope.launch {
+            saveMutex.withLock {
+                if (loadedProjectCorrupt || !_uiState.value.isDirty) return@withLock
+                val snapshot = _uiState.value.scene.deepCopy()
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        ProjectStorage.saveAutosave(getApplication<Application>(), snapshot)
+                    }
+                }
+            }
+        }
+    }
+
+    fun pauseForLifecycle() {
+        stopPlayback()
+        if (_uiState.value.isDirty && !loadedProjectCorrupt) {
+            saveProject()
+        }
+    }
+
+    private fun restartAutosaveLoop() {
+        autosaveJob?.cancel()
+        val interval = autosaveIntervalSec
+        if (interval <= 0) {
+            autosaveJob = null
+            return
+        }
+        autosaveJob = viewModelScope.launch {
+            val delayMs = interval.coerceAtLeast(15) * 1000L
+            while (isActive) {
+                delay(delayMs)
+                autosaveIfDirty()
+            }
+        }
+    }
+
 
     fun selectNode(id: String?) {
         gizmoDragUndoCaptured = false
@@ -527,9 +687,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleNodeVisibility(id: String) = toggleVisibility(id)
 
     fun toggleLock(id: String) {
-        mutateScene(undoLabel = null) { scene ->
+        val target = _uiState.value.scene.findNode(id) ?: return
+        val nextLocked = !target.locked
+        mutateScene(
+            undoLabel = if (nextLocked) "Lock ${target.name}" else "Unlock ${target.name}"
+        ) { scene ->
             val updatedNodes = scene.nodes.map { node ->
-                if (node.id == id) node.copy(locked = !node.locked) else node
+                if (node.id == id) node.copy(locked = nextLocked) else node
             }
             scene.copy(nodes = updatedNodes)
         }
@@ -641,9 +805,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Object & Rig Creation
-    // -------------------------------------------------------------------------
 
     fun addObject(kind: String) = addPrimitive(kind)
 
@@ -947,9 +1108,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Transform & Live Gizmo Editing
-    // -------------------------------------------------------------------------
 
     fun updateTransform(
         pos: Vec3? = null,
@@ -968,7 +1126,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             scale = scale?.let { sanitizeScale(it) } ?: target.transform.scale
         )
 
-        mutateScene(undoLabel = if (pushUndo) "Transform ${target.name}" else null) { scene ->
+        mutateScene(undoLabel = if (pushUndo) "Transform ${target.name}" else null, coalesceWindowMs = 500L) { scene ->
             val updatedNodes = scene.nodes.map { node ->
                 if (node.id == selectedId) node.copy(transform = nextTransform) else node
             }
@@ -1050,9 +1208,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         gizmoDragUndoCaptured = false
     }
 
-    // -------------------------------------------------------------------------
-    // Material Editing
-    // -------------------------------------------------------------------------
 
     fun updateMaterial(transform: (MaterialData) -> MaterialData) {
         val state = _uiState.value
@@ -1064,7 +1219,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val updatedMaterial = transform(target.material.deepCopy())
-        mutateScene(undoLabel = "Edit Material") { scene ->
+        mutateScene(undoLabel = "Edit Material", coalesceWindowMs = 500L) { scene ->
             val updatedNodes = scene.nodes.map { node ->
                 if (node.id == selectedId) node.copy(material = updatedMaterial) else node
             }
@@ -1076,9 +1231,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateMaterial { material.deepCopy() }
     }
 
-    // -------------------------------------------------------------------------
-    // Lighting, Post-Processing & Environment Presets
-    // -------------------------------------------------------------------------
 
     fun updateSelectedLight(transform: (LightData) -> LightData) {
         val state = _uiState.value
@@ -1092,7 +1244,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         val baseLight = target.light?.deepCopy() ?: LightData()
         val updatedLight = transform(baseLight)
-        mutateScene(undoLabel = "Edit Light ${target.name}") { scene ->
+        mutateScene(undoLabel = "Edit Light ${target.name}", coalesceWindowMs = 500L) { scene ->
             val updatedNodes = scene.nodes.map { node ->
                 if (node.id == selectedId) node.copy(light = updatedLight) else node
             }
@@ -1101,7 +1253,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updatePostProcess(transform: (PostProcessSettings) -> PostProcessSettings) {
-        mutateScene(undoLabel = "Edit Post-FX") { scene ->
+        mutateScene(undoLabel = "Edit Post-FX", coalesceWindowMs = 500L) { scene ->
             val updated = transform(scene.postProcess.deepCopy())
             scene.copy(postProcess = updated)
         }
@@ -1290,9 +1442,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Mesh Modeling & Sculpting
-    // -------------------------------------------------------------------------
 
     fun applyMeshOperation(op: String) = runMeshOp(op)
 
@@ -1390,9 +1539,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         lastSculptLocalHit = null
     }
 
-    // -------------------------------------------------------------------------
-    // Skeletal Rigging
-    // -------------------------------------------------------------------------
 
     fun autoBindWeights() = autoBindSelectedRig()
 
@@ -1439,9 +1585,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Viewport Modes, Tools, and UI Chrome
-    // -------------------------------------------------------------------------
 
     fun setInteractionMode(mode: InteractionMode) {
         gizmoDragUndoCaptured = false
@@ -1546,19 +1689,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applySettings(settings: StudioSettings) {
+        undoManager.setMaxSteps(settings.undoHistoryLimit)
+        if (autosaveIntervalSec != settings.autosaveIntervalSec || autosaveJob == null) {
+            autosaveIntervalSec = settings.autosaveIntervalSec
+            restartAutosaveLoop()
+        }
         _uiState.update { state ->
             state.copy(
                 gizmoSensitivity = settings.gizmoSensitivity.coerceIn(0.2f, 3.0f),
                 snapToGrid = settings.snapToGrid,
                 gridStep = settings.gridStep.coerceIn(0.05f, 10.0f),
-                angleSnapDeg = settings.angleSnapDeg.coerceIn(1.0f, 90.0f)
+                angleSnapDeg = settings.angleSnapDeg.coerceIn(1.0f, 90.0f),
+                canUndo = undoManager.canUndo,
+                canRedo = undoManager.canRedo
             )
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Animation Timeline & Playback
-    // -------------------------------------------------------------------------
 
     fun seekFrame(frame: Int) = setFrame(frame.toFloat())
 
@@ -1660,18 +1807,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setClipFps(fps: Int) {
         val clampedFps = fps.coerceIn(1, 120)
-        _uiState.update { state ->
-            val ensured = ensureActiveClip(state.scene)
+        mutateScene(undoLabel = "Set Timeline FPS", status = "Timeline FPS set to $clampedFps") { scene ->
+            val ensured = ensureActiveClip(scene)
             val activeId = ensured.activeClipId ?: ensured.clips.firstOrNull()?.id
             val updatedClips = ensured.clips.map { clip ->
                 if (clip.id == activeId) clip.copy(fps = clampedFps) else clip
             }
-            state.copy(
-                scene = ensured.copy(clips = updatedClips),
-                fps = clampedFps,
-                statusMessage = "Timeline FPS set to $clampedFps"
-            )
+            ensured.copy(clips = updatedClips)
         }
+        _uiState.update { it.copy(fps = clampedFps) }
     }
 
     private fun startPlayback() {
@@ -1735,16 +1879,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { if (it.isPlaying) it.copy(isPlaying = false) else it }
     }
 
-    // -------------------------------------------------------------------------
-    // Undo / Redo
-    // -------------------------------------------------------------------------
 
     fun undo() {
+        stopPlayback()
+        gizmoDragUndoCaptured = false
+        sculptStrokeUndoCaptured = false
+        lastSculptLocalHit = null
         val state = _uiState.value
-        val workingScene = state.scene.deepCopy()
         val undoName = undoManager.undoLabel ?: "action"
-        val restored = undoManager.undo(workingScene) ?: return
+        val restored = undoManager.undo(state.scene) ?: return
         val validSelection = state.selectedNodeId?.takeIf { id -> restored.findNode(id) != null }
+        hydrateVfxFromScene(restored)
 
         _uiState.update { current ->
             current.copy(
@@ -1752,6 +1897,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 selectedNodeId = validSelection,
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
+                isDirty = true,
                 statusMessage = "Undid $undoName",
                 sceneVersion = current.sceneVersion + 1
             )
@@ -1759,11 +1905,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun redo() {
+        stopPlayback()
+        gizmoDragUndoCaptured = false
+        sculptStrokeUndoCaptured = false
+        lastSculptLocalHit = null
         val state = _uiState.value
-        val workingScene = state.scene.deepCopy()
         val redoName = undoManager.redoLabel ?: "action"
-        val restored = undoManager.redo(workingScene) ?: return
+        val restored = undoManager.redo(state.scene) ?: return
         val validSelection = state.selectedNodeId?.takeIf { id -> restored.findNode(id) != null }
+        hydrateVfxFromScene(restored)
 
         _uiState.update { current ->
             current.copy(
@@ -1771,15 +1921,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 selectedNodeId = validSelection,
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
+                isDirty = true,
                 statusMessage = "Redid $redoName",
                 sceneVersion = current.sceneVersion + 1
             )
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 3D Import, Export & Viewport PNG Render
-    // -------------------------------------------------------------------------
 
     fun importModelFromUri(uri: Uri) {
         setStatus("Importing 3D model...")
@@ -1874,6 +2022,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }.getOrNull()
     }
 
+    fun exportSceneAsync(format: String) {
+        setStatus("Exporting $format...")
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                exportScene(format)
+            }
+        }
+    }
+
     fun renderViewportPng() {
         val hook = onRenderViewportRequest
         if (hook != null) {
@@ -1881,7 +2038,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 saveRenderedBitmap(bitmap)
             }
         } else {
-            setStatus("Viewport capture requested")
+            setStatus("Viewport PNG capture is unavailable in Filament mode")
         }
     }
 
@@ -1905,28 +2062,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         playbackJob?.cancel()
         playbackJob = null
+        loadJob?.cancel()
+        loadJob = null
+        autosaveJob?.cancel()
+        autosaveJob = null
         vfxManager.clear()
         vfxAttachments.clear()
-        if (_uiState.value.mcpRunning || _uiState.value.mcpRelayConnected) {
+        if (mcpServerCreated) {
             runCatching { mcpServer.stop() }
         }
         super.onCleared()
     }
-
-    // -------------------------------------------------------------------------
-    // Internal Helpers
-    // -------------------------------------------------------------------------
 
     private fun mutateScene(
         undoLabel: String?,
         newSelectedId: String? = null,
         updateSelection: Boolean = false,
         status: String? = null,
+        coalesceWindowMs: Long = 0L,
         transform: (StudioScene) -> StudioScene
     ) {
         val current = _uiState.value
         if (undoLabel != null) {
-            undoManager.pushSnapshot(undoLabel, current.scene)
+            undoManager.pushSnapshot(undoLabel, current.scene, coalesceWindowMs)
         }
         val nextScene = transform(current.scene)
         _uiState.update { state ->
@@ -1936,6 +2094,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 postProcessSelected = if (updateSelection) false else state.postProcessSelected,
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
+                isDirty = true,
                 statusMessage = status ?: state.statusMessage,
                 sceneVersion = state.sceneVersion + 1
             )

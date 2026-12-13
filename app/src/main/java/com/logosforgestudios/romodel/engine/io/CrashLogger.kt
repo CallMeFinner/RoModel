@@ -13,15 +13,7 @@ import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 
-/**
- * Global crash logger for RoModel.
- *
- * Captures uncaught Kotlin/Java exceptions AND native Vulkan init crash-loop events,
- * writing human-readable `.txt` crash reports to:
- *   Android/data/com.logosforgestudios.romodel/files/crashlogs/romodel_crash_<timestamp>.txt
- * (falling back to internal filesDir/crashlogs if external storage is unavailable),
- * plus a `latest_crash.txt` copy for quick sharing or viewing inside Settings.
- */
+
 object CrashLogger {
 
     private const val TAG = "RoModelCrash"
@@ -58,7 +50,7 @@ object CrashLogger {
         log("CrashLogger installed")
     }
 
-    /** Record an in-app breadcrumb (e.g., backend init, keyframe action, file import). */
+
     fun log(message: String) {
         val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
         synchronized(breadcrumbs) {
@@ -67,7 +59,7 @@ object CrashLogger {
         }
     }
 
-    /** Manually save a handled error or native crash report to a `.txt` file. */
+
     fun recordError(context: Context, title: String, throwable: Throwable? = null, details: String? = null): File? {
         return runCatching {
             writeCrashFile(context.applicationContext, title, throwable, details)
@@ -76,7 +68,7 @@ object CrashLogger {
         }.getOrNull()
     }
 
-    /** Called by VulkanSafetyGuard when a previous launch crashed natively during Vulkan init. */
+
     fun recordNativeVulkanCrash(context: Context, reason: String): File? {
         return recordError(
             context = context,
@@ -102,7 +94,13 @@ object CrashLogger {
 
     fun getLatestCrashLog(context: Context): File? {
         val latest = File(getCrashLogDir(context), "latest_crash.txt")
-        return if (latest.exists()) latest else listCrashLogs(context).firstOrNull()
+        return if (latest.exists()) latest else null
+    }
+
+    fun clearLatestCrash(context: Context) {
+        runCatching {
+            File(getCrashLogDir(context), "latest_crash.txt").delete()
+        }
     }
 
     private fun writeCrashFile(

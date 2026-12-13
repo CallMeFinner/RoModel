@@ -1,15 +1,14 @@
 package com.logosforgestudios.romodel
 
-import android.content.Context
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,9 +27,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,7 +42,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.logosforgestudios.romodel.engine.io.CrashLogger
 import com.logosforgestudios.romodel.engine.io.ProjectStorage
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.ui.hub.ProjectHubScreen
@@ -48,9 +55,7 @@ import com.logosforgestudios.romodel.ui.setup.SetupScreen
 import com.logosforgestudios.romodel.ui.studio.StudioScreen
 import com.logosforgestudios.romodel.ui.studio.StudioViewModel
 import com.logosforgestudios.romodel.ui.theme.RoModelTheme
-import java.io.File
-
-private const val CRASH_FILE = "last_crash.txt"
+import kotlinx.coroutines.launch
 
 private sealed interface AppDestination {
     data object Setup : AppDestination
@@ -58,36 +63,13 @@ private sealed interface AppDestination {
     data class Studio(val projectId: String) : AppDestination
 }
 
-private fun installCrashLogger(context: Context) {
-    val previous = Thread.getDefaultUncaughtExceptionHandler()
-    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-        runCatching {
-            File(context.filesDir, CRASH_FILE)
-                .writeText(Log.getStackTraceString(throwable))
-        }
-        previous?.uncaughtException(thread, throwable)
-    }
-}
-
-private fun readLastCrash(context: Context): String? = runCatching {
-    File(context.filesDir, CRASH_FILE)
-        .takeIf { it.exists() }
-        ?.readText()
-        ?.take(1200)
-}.getOrNull()
-
-private fun clearLastCrash(context: Context) {
-    runCatching { File(context.filesDir, CRASH_FILE).delete() }
-}
-
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        installCrashLogger(applicationContext)
+        CrashLogger.install(applicationContext)
 
-        // Lock landscape orientation for the 3D studio workspace
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
 
         enableEdgeToEdge()
@@ -141,17 +123,57 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun RoModelRoot() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
     val studioViewModel: StudioViewModel = viewModel()
 
     var settings by remember {
         mutableStateOf(ProjectStorage.loadSettings(context))
     }
-    var activeProjectId by remember { mutableStateOf<String?>(null) }
-    var showSettings by remember { mutableStateOf(false) }
-    var crashText by remember { mutableStateOf(readLastCrash(context)) }
+    var activeProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var crashText by remember {
+        mutableStateOf(
+            runCatching {
+                CrashLogger.getLatestCrashLog(context)?.readText()?.take(1800)
+            }.getOrNull()
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        studioViewModel.applySettings(settings)
+    }
+
+    LaunchedEffect(activeProjectId) {
+        val pid = activeProjectId
+        if (pid != null && studioViewModel.uiState.value.scene.metadata.id != pid) {
+            studioViewModel.loadProject(pid)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, activeProjectId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (activeProjectId != null) {
+                    studioViewModel.pauseForLifecycle()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     BackHandler(enabled = showSettings) {
         showSettings = false
+    }
+
+    BackHandler(enabled = !showSettings && activeProjectId != null) {
+        coroutineScope.launch {
+            studioViewModel.saveProjectAndAwait()
+            activeProjectId = null
+        }
     }
 
     val destination: AppDestination = when {
@@ -183,6 +205,7 @@ private fun RoModelRoot() {
                                 onSetupCompleted = { completedSettings ->
                                     ProjectStorage.saveSettings(context, completedSettings)
                                     settings = completedSettings
+                                    studioViewModel.applySettings(completedSettings)
                                 }
                             )
                         }
@@ -197,6 +220,7 @@ private fun RoModelRoot() {
                                 onSettingsChanged = { updatedSettings: StudioSettings ->
                                     ProjectStorage.saveSettings(context, updatedSettings)
                                     settings = updatedSettings
+                                    studioViewModel.applySettings(updatedSettings)
                                 },
                                 onOpenSettings = { showSettings = true }
                             )
@@ -213,15 +237,17 @@ private fun RoModelRoot() {
                                 },
                                 onOpenSettings = { showSettings = true },
                                 onBackToHub = {
-                                    studioViewModel.saveProject()
-                                    activeProjectId = null
+                                    coroutineScope.launch {
+                                        studioViewModel.saveProjectAndAwait()
+                                        activeProjectId = null
+                                    }
                                 }
                             )
                         }
                     }
                 }
 
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = showSettings,
                     enter = slideInHorizontally(
                         initialOffsetX = { it },
@@ -248,7 +274,7 @@ private fun RoModelRoot() {
         crashText?.let { text ->
             AlertDialog(
                 onDismissRequest = {
-                    clearLastCrash(context)
+                    CrashLogger.clearLatestCrash(context)
                     crashText = null
                 },
                 title = { Text("Previous Session Crash Report") },
@@ -263,7 +289,7 @@ private fun RoModelRoot() {
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            clearLastCrash(context)
+                            CrashLogger.clearLatestCrash(context)
                             crashText = null
                         }
                     ) {
