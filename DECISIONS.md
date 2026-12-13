@@ -1,25 +1,20 @@
 # RO-Model Engineering Decisions Log
 
-## DEC-001: Branch & Verification Strategy
-- **Context**: All work must happen on a new branch with small commits, no force-push, no history rewrites, and no releases.
-- **Decision**: Work on branch `audit/deep-fix-run` created from `origin/main` (`b560fcf`). Install Gradle 8.11.1 + Android SDK 35 + NDK 26.3.11579264 + CMake 3.22.1 locally in `$HOME` to run real `./gradlew testDebugUnitTest assembleDebug` and `assembleRelease` builds locally in the VM.
+## DEC-001: Pure-Compose Per-Pointer Touch Ownership (`ViewportPointerEngine`)
+- **Context:** Mixing Android `SurfaceView.setOnTouchListener` with Jetpack Compose `pointerInput` overlays (`RobloxJoystick`) leaked joystick touches into viewport pinch-zoom detection.
+- **Decision:** Route all viewport touch events through a Compose `pointerInput` modifier backed by a pure-Kotlin `ViewportPointerEngine` that strictly enrolls only `changedToDown && !isConsumed` pointer IDs into `ownedPointers`, cleanly ignoring pointers owned by any sibling overlay.
+- **Consequence:** Eliminates BUG-003 structurally and enables deterministic JUnit testing (`ViewportTouchAndCameraTest`).
 
-## DEC-002: Preserve Team Member Features
-- **Context**: Recent team commits (`851149d..b560fcf`) added `RobloxJoystick`, `ModelImporter`, `CrashLogger`, `VulkanSafetyGuard`, `RoModelMcpServer` + Cloud WebSocket Relay, `VfxManager` wiring, and `AnimationEngine` immutability fixes.
-- **Decision**: Retain every added feature; fix layout overlap, touch isolation, lifecycle/crash/memory/security issues, and theme consistency without deleting features.
+## DEC-002: Docked Timeline + 3-Band Non-Overlapping Studio HUD
+- **Context:** Floating `FloatingToolRail`, `FloatingCameraStrip`, `RobloxJoystick`, bottom action bars, and `TimelinePanel` collided on landscape phones.
+- **Decision:** Dock `TimelinePanel` outside the viewport `Box` in the center column, and organize viewport HUD controls into a 3-band `Column` (`Top` status/mode -> `weight(1f)` left/right scrollable rails -> `Bottom` `Row(RobloxJoystick, ActionBar)`).
+- **Consequence:** Overlap between rails, joystick, elevation buttons, action bar, and timeline is structurally impossible at any viewport size.
 
-## DEC-003: Pure-Compose Per-PointerId Viewport Touch Isolation
-- **Context**: `AndroidView` (`PointerInteropFilter`) forwards unsplit window-wide `MotionEvent`s to `SurfaceView.setOnTouchListener`, leaking pointers owned by Compose overlays (`RobloxJoystick`, `HoldButton`, rails, panels) into `ViewportTouchController`, causing joystick + 1 camera finger to trigger `TWO_FINGER_NAV` (pinch zoom + pan).
-- **Decision**: Remove `SurfaceView.setOnTouchListener` and handle 3D viewport gestures in a pure Compose `pointerInput` layer stacked directly above `AndroidView` and below HUD overlays. Filter `!change.isConsumed` and maintain a strict `LinkedHashMap<PointerId, Offset>` enrolling pointers ONLY when `change.changedToDown() && !change.isConsumed` on the viewport layer.
+## DEC-003: Solid Charcoal Filament Skybox + Preserved Softbox IBL
+- **Context:** Default `showSkybox = true` drew the bright 35,000-intensity softbox cubemap directly behind models; setting `filamentScene.skybox = null` without clearing causes ghosting in Filament `1.69.5`.
+- **Decision:** Default `showSkybox = false` and `vignetteEnabled = false`, binding a solid neutral charcoal `Skybox.Builder().color(...)` + `filamentRenderer.clearOptions` (`#282A2E` sRGB converted to linear) while retaining the studio softbox cubemap for `IndirectLight` IBL reflections.
+- **Consequence:** Calm Blender-like neutral charcoal viewport with zero ghosting and crisp PBR/Solid model shading.
 
-## DEC-004: Blender-Inspired Neutral Dark Viewport & Decoupled IBL
-- **Context**: `FilamentViewportHost` reused the bright linear IBL softbox cubemap as the visible `Skybox` at `intensity(22_000/35_000)` with `showSkybox = true`, `clearOptions` unset, `vignetteEnabled = true` forced by all presets (`midPoint = 0.5`), and a `0.0075f` floor grid missing `"KHR_materials_unlit"` in `extensionsUsed`.
-- **Decision**: Default `themePreset = ThemePreset.STUDIO_DARK`, `showSkybox = false`, `vignetteEnabled = false`, and `backgroundColor = #282A2E`. Use `Skybox.Builder().color(r, g, b, 1f)` + `filamentRenderer.clearOptions` for the neutral charcoal backdrop while keeping the studio cubemap strictly for `IndirectLight` IBL. Set `usesUnlit = true` when `includeStudioGrid = true` and thicken grid lines for crisp readability.
-
-## DEC-005: Launcher Icon Provenance Remediation
-- **Context**: `app/src/main/res/mipmap-*/ic_launcher.webp` depicts Ferris the Crab composited with a wireframe/grid/gizmo with unknown provenance (`UNKNOWN_NOT_CLEARED`). `ProjectHubScreen.kt:500` also calls `painterResource(R.mipmap.ic_launcher)` which would crash on an `<adaptive-icon>` XML.
-- **Decision**: Update `ProjectHubScreen.kt:500` to `painterResource(R.drawable.ic_romodel_launcher)`, remove the unverified `mipmap-*/ic_launcher.webp` files, and provide a clean first-party adaptive launcher icon (`mipmap-anydpi-v26/ic_launcher.xml` + foreground/background drawables derived from `ic_romodel_launcher.xml`).
-
-## DEC-006: Skeptic Scope Boundaries (Deferred Items)
-- **Context**: Independent Skeptic review verified that full GPU LBS skeletal skinning, full sub-element Edit Mode ray-picking, and Filament async `Renderer.readPixels` PNG capture require on-device GPU visual verification.
-- **Decision**: Fix all verified critical/high crashes, data loss, security, touch isolation, layout/overlap/inset, theme/grid, core tool (`autoBindSelectedRig`, `snapToGrid`, `KnifeTool` winding, `VfxEmitter` resume/pause, `loadProject` stale state), and license compliance issues in this run. Document deferred items honestly as `UNVERIFIED` / `DEFERRED` in `BUGS.md` and the final report.
+## DEC-004: First-Party Adaptive Icon & Generic GPU Glyph
+- **Context:** `mipmap-*/ic_launcher.webp` contained an unverified composite graphic, and `RoModelIcons.Vulkan` drew the trademarked Khronos Vulkan stylized V + arc.
+- **Decision:** Replace with a first-party adaptive icon derived from `ic_romodel_launcher.xml` (updating `ProjectHubScreen.kt` to `R.drawable.ic_romodel_launcher` so Compose `painterResource` never loads an `<adaptive-icon>`), replace `RoModelIcons.Vulkan` with a generic GPU chip icon, and ship `THIRD_PARTY_NOTICES.md` in-app under Settings.

@@ -543,7 +543,7 @@ private fun StudioBrandSidebar(
                         modifier = Modifier.size(36.dp)
                     ) {
                         Image(
-                            painter = painterResource(id = R.mipmap.ic_launcher),
+                            painter = painterResource(id = R.drawable.ic_romodel_launcher),
                             contentDescription = "RoModel",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

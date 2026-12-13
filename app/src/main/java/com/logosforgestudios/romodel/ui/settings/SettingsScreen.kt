@@ -1368,6 +1368,7 @@ private fun SystemMemoryPane() {
         }
 
         CrashLogsCard()
+        OpenSourceLicensesCard()
     }
 }
 
@@ -1674,6 +1675,65 @@ private fun SettingsSliderRow(
                 activeTrackColor = MaterialTheme.colorScheme.primary
             ),
             modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun OpenSourceLicensesCard() {
+    val context = LocalContext.current
+    var showDialog by remember { mutableStateOf(false) }
+    val noticesText = remember(showDialog) {
+        if (showDialog) {
+            runCatching {
+                context.assets.open("THIRD_PARTY_NOTICES.md").bufferedReader().use { it.readText() }
+            }.getOrElse { "Third-party license notices could not be loaded." }
+        } else {
+            ""
+        }
+    }
+
+    SettingsCard(
+        title = "Open Source Licenses & Trademarks",
+        subtitle = "Third-party software notices, shader attributions, and trademark disclaimers."
+    ) {
+        FilledTonalButton(
+            onClick = { showDialog = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("View Third-Party Notices")
+        }
+    }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = {
+                Text(
+                    text = "Third-Party Notices & Trademarks",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = noticesText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }) {
+                    Text("Close")
+                }
+            }
         )
     }
 }

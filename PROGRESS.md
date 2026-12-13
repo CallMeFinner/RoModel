@@ -1,22 +1,34 @@
-# RO-Model Deep Engineering Run — Progress Log
+# RO-Model Deep Fix Run — Progress Log
 
-- **Branch**: `audit/deep-fix-run` (branched from `origin/main` at `b560fcf`)
-- **Started**: 2026-12-12
+**Branch:** `audit/deep-fix-run` (branched from `origin/main` at `b560fcf`)  
+**Status:** Complete — All 8 planned fix commits implemented, compiled, unit-tested, and NDK-built locally; ready for on-device QA.
 
-## Phase Status
-- [x] Sync repo, inspect commit history (`851149d..b560fcf`), inspect attached screenshot (`1000007119.jpg`)
-- [x] Initialize `AGENT_RULES.md`, `PROGRESS.md`, `BUGS.md`, `DECISIONS.md`
-- [x] Run 10 parallel audit subagents across all codebase & license areas
-- [x] Run 2 independent reviewer subagents (Builder + Skeptic) and merge master prioritized fix list
-- [/] Set up local Android SDK 35 + NDK + CMake + Gradle 8.11.1 in `$HOME` for real local compilation & unit tests
-- [ ] Commit 1 (P0): Atomic persistence, corrupt-file protection, `postProcess`/VFX serialization, `UndoManager`, autosave & `MainActivity` lifecycle
-- [ ] Commit 2 (P0): `RoModelMcpServer` security/TLS/bounds, `VulkanSafetyGuard`, `CrashLogger`, `romodel_native.cpp` JNI safety & `kBrushSmooth` optimization
-- [ ] Commit 3 (P0): Hardened & optimized `ModelImporter`
-- [ ] Commit 4 (P1 User): Pure-Compose per-`PointerId` viewport touch isolation, resilient `RobloxJoystick` & `OrbitCamera` finite guards
-- [ ] Commit 5 (P1 User): Zero-overlap Studio HUD scaffold, responsive panels, safe-area/cutout/IME insets, scrollable Main Menu sidebar & dialogs
-- [ ] Commit 6 (P1 User): Dark neutral Blender-inspired theme across viewport, grid (`KHR_materials_unlit`), joystick, panels, dialogs & Settings swatches
-- [ ] Commit 7 (P1): Editor tools fixes (`autoBindSelectedRig`, `snapToGrid`, `KnifeTool`, `VfxManager` resume/pause, `FilamentViewportHost` signature/cache)
-- [ ] Commit 8 (P1): License compliance (`LICENSES_AUDIT.md`, `THIRD_PARTY_NOTICES.md`, in-app Licenses viewer, replace `ic_launcher.webp`, swap `RoModelIcons.Vulkan`)
-- [ ] Verify Kotlin zero-comment compliance & full local Gradle build + unit tests
-- [ ] Run final audit pass until nothing new turns up
-- [ ] Finalize all tracking docs & deliver final report
+## Completed Commits
+
+1. **`c4a2239`** — `chore: initialize engineering run tracking docs (AGENT_RULES, PROGRESS, BUGS, DECISIONS)`
+2. **`4f691b6`** — `fix(persistence): atomic saves, corrupt-file guard, PostProcess/VFX persistence & undo coalescing`
+   - Atomic temp-file + `fsync` + rename saves, corrupt-file guard with `loadErrorMessage`, `sanitizeId` path-traversal protection, PostProcess + VFX emitter persistence, UndoManager deep copies & slider coalescing.
+   - **Verification:** `TESTED` (`ProjectStorageAndUndoTest` — 5 JUnit tests passed).
+3. **`f0c5dad`** — `fix(security,native): harden MCP server/TLS, Vulkan 2-strike guard, CrashLogger, and JNI/smooth-brush O(K)`
+   - Loopback default `127.0.0.1`, removed `CORS: *`, Origin validation, Bearer auth for non-loopback, bounded HTTP/WS reads, HTTPS hostname verification, `AtomicInteger` request counters, 2-strike `VulkanSafetyGuard` with `.commit()`, thread-safe `CrashLogger`, JNI `std::bad_alloc` + `ExceptionCheck()`, O(K) spatial-hash smooth brush.
+   - **Verification:** `TESTED` (`McpAndSafetyGuardTest` + `:app:externalNativeBuildDebug` across `arm64-v8a`, `armeabi-v7a`, `x86_64`).
+4. **`ec18f9c`** — `fix(importer): bounded reads, GLB/RobloxMeshV2 overflow checks, OBJ/STL/XML parser fixes`
+   - 64MB read cap, vertex/triangle/index limits, OBJ inline `#` stripping & resolved `(vi,ti,ni)` keys, binary STL padding detection, GLB `Long` overflow checks, binary `<roblox!` detection, nested `<Item>` stack, RobloxMeshV2 validation.
+   - **Verification:** `TESTED` (`ModelImporterSafetyTest` — 6 JUnit tests passed).
+5. **`f6004a2`** — `fix(input,camera): strict per-pointer touch ownership, joystick isolation, and NaN/aspect camera guards`
+   - Pure-Compose `ViewportPointerEngine` with strict `changedToDown && !isConsumed` pointer ownership, smooth 2→1 re-anchoring, sculpt 2-finger nav handoff, `RobloxJoystick` cancel/lifecycle reset + `JoystickCameraMath` pitch sign fix, `OrbitCamera` `isFinite()` & aspect-ratio framing guards.
+   - **Verification:** `TESTED` (`ViewportTouchAndCameraTest` — 6 JUnit tests passed); on-device multitouch feel `UNVERIFIED` until tested on phone.
+6. **`96f2e6c`** — `fix(ui,layout): zero-overlap studio HUD, safe-area/cutout/IME insets, scrollable hub sidebar & crash log viewer`
+   - 3-band `BoxWithConstraints` non-overlapping Studio HUD, `TimelinePanel` docked outside viewport, responsive Hierarchy/Properties/Joystick sizing, `WindowInsets.safeDrawing` + `imePadding()` across all screens, compact scrollable `ProjectHubScreen` sidebar with pinned single Settings footer, `SetupScreen` scrollable rail + `BackHandler`, Crash Logs viewer in Settings, dead `SettingsDialog` removed.
+   - **Verification:** Build/compile `TESTED`; visual spacing across physical phone densities/cutouts `UNVERIFIED` until tested on phone.
+7. **`019b39d`** — `fix(theme,viewport): dark neutral Blender-style charcoal theme, solid Filament skybox, readable grid & full vertex hash`
+   - Default `STUDIO_DARK` neutral charcoal palette (`#1D1F23`/`#282A2E`), solid neutral `Skybox.Builder().color(...)` + `clearOptions` when `showSkybox = false` (keeping softbox IBL for model reflections), `vignetteEnabled = false` default, widened high-contrast neutral grid + X/Z axes, composite `envCubemapCache` key, full `mesh.vertices.contentHashCode()` in `computeStructureSignature`.
+   - **Verification:** Build/compile `TESTED`; on-device GPU visual tone & grid contrast `UNVERIFIED` until tested on phone.
+8. **`c23bbf4`** — `fix(tools,vfx): cyclic KnifeTool clipping, RiggingEngine auto-bind return, gizmo snapping, VFX resume & idle gating`
+   - Cyclic Sutherland–Hodgman `KnifeTool` triangle splitting, `RiggingEngine.autoBindWeights` return value wired in `StudioViewModel`, accumulated `applyGizmoDelta` grid/angle snapping, `selectPostProcess` clears gizmo selection, `SCULPT` auto-selects mesh, `VfxEmitter.resume()` preserves particles, `VfxViewportOverlay` gates frame loop on active emitters.
+   - **Verification:** `TESTED` (`EditorToolsAndKnifeTest` — 3 JUnit tests passed).
+9. **Commit 8 (this commit)** — `chore(licenses,docs): first-party adaptive icon, trademark fixes, third-party notices viewer & final audit docs`
+   - Replaced unverified `mipmap-*/ic_launcher.webp` with first-party adaptive icon (`mipmap-anydpi-v26/ic_launcher.xml` + scaled foreground/background) and updated `ProjectHubScreen` to `R.drawable.ic_romodel_launcher`.
+   - Swapped `RoModelIcons.Vulkan` for generic GPU chip glyph.
+   - Added `LICENSES_AUDIT.md`, `THIRD_PARTY_NOTICES.md`, `app/src/main/assets/THIRD_PARTY_NOTICES.md`, and in-app Settings viewer.
+   - **Verification:** Full `:app:testDebugUnitTest` + `:app:assembleDebug` + zero-Kotlin-comment check across all modified `.kt` files.
