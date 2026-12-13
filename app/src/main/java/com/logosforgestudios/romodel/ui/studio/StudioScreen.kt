@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Settings
@@ -584,6 +585,7 @@ fun StudioScreen(
             lastAction = state.mcpLastAction,
             onToggleLocalServer = { viewModel.toggleMcpServer() },
             onToggleCloudRelay = { urlInput -> viewModel.toggleMcpCloudRelay(urlInput) },
+            onRegenerateSession = { viewModel.regenerateMcpSessionCode() },
             onShowMessage = { viewModel.showTooltip(it) },
             onDismiss = { showMcpDialog = false }
         )
@@ -601,11 +603,13 @@ private fun McpServerDialog(
     lastAction: String?,
     onToggleLocalServer: () -> Unit,
     onToggleCloudRelay: (String) -> Unit,
+    onRegenerateSession: () -> Unit,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     var relayInput by remember(relayBaseUrl) { mutableStateOf(relayBaseUrl) }
+    var showCustomRelay by remember { mutableStateOf(false) }
     val displayLocalUrl = localUrl.ifBlank {
         "http://${RoModelMcpServer.getLocalIpAddress()}:${RoModelMcpServer.DEFAULT_PORT}/mcp"
     }
@@ -631,7 +635,7 @@ private fun McpServerDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 1. Cloud HTTPS Relay (Claude Web/Mobile & ChatGPT)
+                // 1. One-Tap Cloud Relay (Claude Web/Mobile & ChatGPT)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -652,16 +656,16 @@ private fun McpServerDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Cloud Relay (Claude & ChatGPT)",
+                                    text = "Cloud AI Link (Claude & ChatGPT)",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = if (relayConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     text = if (relayConnected) {
-                                        "Connected • Calls: $requestCount"
+                                        "Live • Calls: $requestCount"
                                     } else {
-                                        "Public HTTPS URL via Cloudflare Worker"
+                                        "Flip ON and paste link into Claude or ChatGPT"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -672,16 +676,6 @@ private fun McpServerDialog(
                                 onCheckedChange = { onToggleCloudRelay(relayInput) }
                             )
                         }
-
-                        OutlinedTextField(
-                            value = relayInput,
-                            onValueChange = { relayInput = it },
-                            label = { Text("Cloudflare Worker URL") },
-                            placeholder = { Text("https://romodel-mcp-relay.you.workers.dev") },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.fillMaxWidth()
-                        )
 
                         if (publicUrl.isNotBlank()) {
                             Surface(
@@ -694,7 +688,7 @@ private fun McpServerDialog(
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = "PUBLIC HTTPS MCP URL",
+                                        text = "YOUR PRIVATE MCP URL",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
@@ -706,21 +700,58 @@ private fun McpServerDialog(
                                     )
                                 }
                             }
-                            FilledTonalButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(publicUrl))
-                                    onShowMessage("Copied Public HTTPS MCP URL for Claude / ChatGPT")
-                                },
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Copy Public URL (Claude / ChatGPT)")
+                                FilledTonalButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(publicUrl))
+                                        onShowMessage("Copied MCP URL for Claude / ChatGPT")
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copy URL")
+                                }
+                                OutlinedButton(
+                                    onClick = onRegenerateSession
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "New Code",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("New")
+                                }
                             }
+                        }
+
+                        TextButton(
+                            onClick = { showCustomRelay = !showCustomRelay },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                text = if (showCustomRelay) "Hide Custom Relay Server" else "Advanced: Custom Relay Server",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+
+                        if (showCustomRelay) {
+                            OutlinedTextField(
+                                value = relayInput,
+                                onValueChange = { relayInput = it },
+                                label = { Text("Relay Worker URL") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }

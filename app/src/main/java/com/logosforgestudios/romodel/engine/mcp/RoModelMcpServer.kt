@@ -38,18 +38,19 @@ import javax.net.ssl.SSLSocketFactory
  * + Outbound Cloud WebSocket Relay Client for RoModel Studio.
  *
  * Supports TWO connection modes simultaneously:
- * 1. Local LAN / USB ADB:
- *      POST http://<phone-ip>:8765/mcp
- * 2. Cloud HTTPS Relay (for Claude Web/Mobile & ChatGPT):
+ * 1. Cloud HTTPS Relay (for Claude Web/Mobile & ChatGPT):
  *      Phone connects outbound via WSS to Cloudflare Worker Durable Object:
- *        wss://<worker>/ws/<SESSION_CODE>
+ *        wss://romodel-mcp-relay.asrobloxplayz.workers.dev/ws/<SESSION_CODE>
  *      Claude/ChatGPT connects to:
- *        https://<worker>/mcp/<SESSION_CODE>
+ *        https://romodel-mcp-relay.asrobloxplayz.workers.dev/mcp/<SESSION_CODE>
+ * 2. Local LAN / USB ADB:
+ *      POST http://<phone-ip>:8765/mcp
  *
  * Zero third-party networking dependencies.
  */
 class RoModelMcpServer(
     private val viewModel: StudioViewModel,
+    initialSessionCode: String = generateSessionCode(),
     private val onStatusUpdate: (
         running: Boolean,
         localUrl: String,
@@ -62,9 +63,10 @@ class RoModelMcpServer(
     companion object {
         private const val TAG = "RoModelMCP"
         const val DEFAULT_PORT = 8765
+        const val DEFAULT_CLOUD_RELAY_URL = "https://romodel-mcp-relay.asrobloxplayz.workers.dev"
         private const val PROTOCOL_VERSION = "2025-03-26"
         private const val SERVER_NAME = "romodel-mcp"
-        private const val SERVER_VERSION = "1.1.0"
+        private const val SERVER_VERSION = "1.2.0"
         private const val SESSION_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
         fun generateSessionCode(length: Int = 6): String {
@@ -86,6 +88,11 @@ class RoModelMcpServer(
                 trimmed.startsWith("ws://", ignoreCase = true) -> "http://" + trimmed.substring(5)
                 else -> "https://$trimmed"
             }
+        }
+
+        fun buildPublicUrl(baseUrl: String, sessionCode: String): String {
+            val base = normalizeBaseUrl(baseUrl).ifEmpty { DEFAULT_CLOUD_RELAY_URL }
+            return "$base/mcp/${sessionCode.trim().uppercase(Locale.US)}"
         }
 
         fun getLocalIpAddress(): String {
@@ -139,11 +146,11 @@ class RoModelMcpServer(
         private set
 
     @Volatile
-    var sessionCode: String = generateSessionCode()
+    var sessionCode: String = initialSessionCode.trim().uppercase(Locale.US)
         private set
 
     @Volatile
-    private var relayBaseUrl: String = ""
+    private var relayBaseUrl: String = DEFAULT_CLOUD_RELAY_URL
 
     @Volatile
     private var requestCount: Int = 0
@@ -151,12 +158,16 @@ class RoModelMcpServer(
     @Volatile
     private var lastAction: String? = null
 
+    fun setSessionCode(newCode: String) {
+        val cleaned = newCode.trim().uppercase(Locale.US)
+        if (cleaned.length >= 4) {
+            sessionCode = cleaned
+        }
+    }
+
     fun currentLocalUrl(): String = if (isRunning) "http://${getLocalIpAddress()}:$port/mcp" else ""
 
-    fun currentPublicUrl(): String {
-        val base = normalizeBaseUrl(relayBaseUrl)
-        return if (base.isNotEmpty()) "$base/mcp/$sessionCode" else ""
-    }
+    fun currentPublicUrl(): String = buildPublicUrl(relayBaseUrl, sessionCode)
 
     private fun ensureScope(): CoroutineScope {
         val existing = scope
@@ -231,11 +242,11 @@ class RoModelMcpServer(
     // Outbound Cloud WebSocket Relay Client (RFC 6455 over TLS, zero deps)
     // -------------------------------------------------------------------------
 
-    fun connectRelay(rawBaseUrl: String, customSessionCode: String? = null): Result<String> {
-        val normalized = normalizeBaseUrl(rawBaseUrl)
-        if (normalized.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Enter your Cloudflare Worker URL first"))
-        }
+    fun connectRelay(
+        rawBaseUrl: String = DEFAULT_CLOUD_RELAY_URL,
+        customSessionCode: String? = null
+    ): Result<String> {
+        val normalized = normalizeBaseUrl(rawBaseUrl).ifEmpty { DEFAULT_CLOUD_RELAY_URL }
         if (!customSessionCode.isNullOrBlank()) {
             sessionCode = customSessionCode.trim().uppercase(Locale.US)
         }
@@ -313,7 +324,7 @@ class RoModelMcpServer(
                 append("Connection: Upgrade\r\n")
                 append("Sec-WebSocket-Key: ").append(secKey).append("\r\n")
                 append("Sec-WebSocket-Version: 13\r\n")
-                append("User-Agent: RoModel-Android-MCP/1.1\r\n\r\n")
+                append("User-Agent: RoModel-Android-MCP/1.2\r\n\r\n")
             }
             out.write(handshake.toByteArray(Charsets.US_ASCII))
             out.flush()

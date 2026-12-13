@@ -104,7 +104,8 @@ data class StudioUiState(
     val canRedo: Boolean = false,
     val mcpRunning: Boolean = false,
     val mcpUrl: String = "",
-    val mcpRelayBaseUrl: String = "",
+    val mcpRelayBaseUrl: String = RoModelMcpServer.DEFAULT_CLOUD_RELAY_URL,
+    val mcpSessionCode: String = "",
     val mcpRelayConnected: Boolean = false,
     val mcpPublicUrl: String = "",
     val mcpRequestCount: Int = 0,
@@ -139,12 +140,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var lastSculptLocalHit: Vec3? = null
     private var previousNonWireframeShading: ShadingMode = ShadingMode.PBR
 
-    private val mcpPrefs by lazy {
-        application.getSharedPreferences(MCP_PREFS_NAME, Context.MODE_PRIVATE)
-    }
+    private val mcpPrefs = application.getSharedPreferences(MCP_PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val initialRelayBaseUrl: String =
+        mcpPrefs.getString(KEY_MCP_RELAY_URL, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: RoModelMcpServer.DEFAULT_CLOUD_RELAY_URL
+
+    private val initialSessionCode: String =
+        mcpPrefs.getString(KEY_MCP_SESSION_CODE, null)
+            ?.takeIf { it.length >= 4 }
+            ?: RoModelMcpServer.generateSessionCode().also { code ->
+                mcpPrefs.edit().putString(KEY_MCP_SESSION_CODE, code).apply()
+            }
 
     private val mcpServer by lazy {
-        RoModelMcpServer(this) { running, localUrl, relayConnected, publicUrl, count, lastAction ->
+        RoModelMcpServer(this, initialSessionCode) { running, localUrl, relayConnected, publicUrl, count, lastAction ->
             _uiState.update { state ->
                 state.copy(
                     mcpRunning = running,
@@ -164,8 +175,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             scene = initialScene,
             selectedNodeId = initialScene.nodes.firstOrNull { it.type == NodeType.MESH }?.id,
             fps = initialScene.clips.firstOrNull()?.fps ?: DEFAULT_FPS,
-            mcpRelayBaseUrl = application.getSharedPreferences(MCP_PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_MCP_RELAY_URL, "").orEmpty()
+            mcpRelayBaseUrl = initialRelayBaseUrl,
+            mcpSessionCode = initialSessionCode,
+            mcpPublicUrl = RoModelMcpServer.buildPublicUrl(initialRelayBaseUrl, initialSessionCode)
         )
     )
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
@@ -207,12 +219,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateMcpRelayBaseUrl(url: String) {
-        val trimmed = url.trim()
-        mcpPrefs.edit().putString(KEY_MCP_RELAY_URL, trimmed).apply()
-        _uiState.update { it.copy(mcpRelayBaseUrl = trimmed) }
+        val cleaned = RoModelMcpServer.normalizeBaseUrl(url).ifEmpty { RoModelMcpServer.DEFAULT_CLOUD_RELAY_URL }
+        mcpPrefs.edit().putString(KEY_MCP_RELAY_URL, cleaned).apply()
+        val code = _uiState.value.mcpSessionCode
+        _uiState.update {
+            it.copy(
+                mcpRelayBaseUrl = cleaned,
+                mcpPublicUrl = RoModelMcpServer.buildPublicUrl(cleaned, code)
+            )
+        }
     }
 
-    fun toggleMcpCloudRelay(relayBaseUrl: String) {
+    fun toggleMcpCloudRelay(relayBaseUrl: String = _uiState.value.mcpRelayBaseUrl) {
         if (mcpServer.isRelayConnected) {
             disconnectMcpCloudRelay()
         } else {
@@ -220,17 +238,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun connectMcpCloudRelay(relayBaseUrl: String) {
+    fun connectMcpCloudRelay(relayBaseUrl: String = _uiState.value.mcpRelayBaseUrl) {
         val cleaned = RoModelMcpServer.normalizeBaseUrl(relayBaseUrl)
-        if (cleaned.isEmpty()) {
-            setStatus("Enter your Cloudflare Worker URL first")
-            return
-        }
+            .ifEmpty { RoModelMcpServer.DEFAULT_CLOUD_RELAY_URL }
+        val code = _uiState.value.mcpSessionCode
         updateMcpRelayBaseUrl(cleaned)
         viewModelScope.launch(Dispatchers.IO) {
-            val res = mcpServer.connectRelay(cleaned)
+            val res = mcpServer.connectRelay(cleaned, code)
             res.onSuccess { publicUrl ->
-                setStatus("Cloud MCP Relay connecting ($publicUrl)")
+                setStatus("Cloud MCP connected: $publicUrl")
             }.onFailure { err ->
                 setStatus("Cloud Relay error: ${err.message ?: "failed"}")
             }
@@ -242,6 +258,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             mcpServer.disconnectRelay()
             setStatus("Cloud MCP Relay disconnected")
         }
+    }
+
+    fun regenerateMcpSessionCode() {
+        val newCode = RoModelMcpServer.generateSessionCode()
+        mcpPrefs.edit().putString(KEY_MCP_SESSION_CODE, newCode).apply()
+        val base = _uiState.value.mcpRelayBaseUrl.ifBlank { RoModelMcpServer.DEFAULT_CLOUD_RELAY_URL }
+        val newPublicUrl = RoModelMcpServer.buildPublicUrl(base, newCode)
+        val wasConnected = mcpServer.isRelayConnected
+        mcpServer.setSessionCode(newCode)
+        _uiState.update {
+            it.copy(
+                mcpSessionCode = newCode,
+                mcpPublicUrl = newPublicUrl
+            )
+        }
+        if (wasConnected) {
+            connectMcpCloudRelay(base)
+        }
+        setStatus("Generated new MCP session code: $newCode")
     }
 
     // -------------------------------------------------------------------------
@@ -1967,5 +2002,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         private const val MAX_SCALE = 10_000f
         private const val MCP_PREFS_NAME = "romodel_mcp_prefs"
         private const val KEY_MCP_RELAY_URL = "mcp_relay_base_url"
+        private const val KEY_MCP_SESSION_CODE = "mcp_session_code"
     }
 }
