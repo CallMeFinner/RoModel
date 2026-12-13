@@ -111,14 +111,7 @@ private object FilamentBootstrap {
     }
 }
 
-/**
- * Hardware-accelerated Google Filament 1.69.5 PBR Viewport Host (Vulkan + OpenGL ES).
- * Renders in-memory glTF/GLB scene geometry + depth-tested 3D floor grid, incremental
- * TransformManager updates (zero GLB rebuild on gizmo drag / bone move), procedural HDRI
- * cubemap reflections, multi-light rigs, ShadingModes (PBR, Solid, MatCap, Wireframe, X-Ray),
- * and mobile-tuned PostProcessSettings, paired with a clipped Compose Canvas overlay for
- * selection outlines, 3D transform gizmos, light icons, and wireframe/X-ray edges.
- */
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun FilamentViewportHost(
@@ -253,7 +246,7 @@ fun FilamentViewportHost(
                 runCatching {
                     session.swapChain?.let { old -> session.engine.destroySwapChain(old) }
                     session.swapChain = session.engine.createSwapChain(surface)
-                    displayHelper.attach(session.filamentRenderer, surfaceView.display)
+                    surfaceView.display?.let { displayHelper.attach(session.filamentRenderer, it) }
                 }.onFailure { err ->
                     Log.e(FILAMENT_TAG, "Failed creating Filament SwapChain", err)
                     CrashLogger.recordError(context, "Failed creating Filament SwapChain", err)
@@ -305,14 +298,14 @@ fun FilamentViewportHost(
                 }
                 lastRenderedFrameNs = frameTimeNanos
 
-                // Apply explicit user renderScale whenever settings.renderScale or surface layout changes
+
                 applyRenderScaleIfNeeded()
 
                 val activeScene = currentScene
                 val activeShadingMode = currentShadingMode
                 val cam = renderer.camera
 
-                // Sync Filament camera from OrbitCamera only when camera or viewport actually changed
+
                 val eye = cam.getEyePosition()
                 val target = cam.target
                 var camHash = eye.x.toBits()
@@ -345,12 +338,12 @@ fun FilamentViewportHost(
                     )
                 }
 
-                // Incrementally sync structure/transforms, lights/IBL, and post-processing
+
                 session.syncSceneIfNeeded(activeScene, currentShowGrid)
                 session.syncLightsAndEnvironmentIfNeeded(activeScene, activeShadingMode, activeSettings.shadowMapSize)
                 session.syncPostProcessIfNeeded(activeScene.postProcess, activeShadingMode, activeSettings)
 
-                // Render Filament frame
+
                 val sc = session.swapChain
                 if (uiHelper.isReadyToRender && sc != null) {
                     if (session.filamentRenderer.beginFrame(sc, frameTimeNanos)) {
@@ -375,7 +368,7 @@ fun FilamentViewportHost(
                     }
                 }
 
-                // Only recompute overlayHash and increment overlayFrameTick when camera, selection, gizmo, or scene actually moved
+
                 val selId = currentSelectedNodeId
                 val shadingOrd = activeShadingMode.ordinal
                 val gizmoOrd = currentGizmoTool.ordinal
@@ -484,7 +477,7 @@ fun FilamentViewportHost(
         )
 
         Canvas(modifier = Modifier.fillMaxSize()) {
-            // Read tick so overlay stays frame-locked to OrbitCamera and active drags
+
             @Suppress("UNUSED_VARIABLE")
             val tick = overlayFrameTick
             val w = size.width
@@ -497,7 +490,7 @@ fun FilamentViewportHost(
             val vp = projMat * viewMat
             val eye = renderer.camera.getEyePosition()
 
-            // 1. Wireframe / X-Ray Projected Mesh Edges Overlay
+
             if (currentShadingMode == ShadingMode.WIREFRAME || currentShadingMode == ShadingMode.XRAY) {
                 drawMeshEdgesOverlay(
                     scene = currentScene,
@@ -509,7 +502,7 @@ fun FilamentViewportHost(
                 )
             }
 
-            // 2. Crisp Blue Selection Outline
+
             val selId = currentSelectedNodeId
             if (selId != null) {
                 val selNode = currentScene.findNode(selId)
@@ -531,7 +524,7 @@ fun FilamentViewportHost(
                 }
             }
 
-            // 3. 3D Light Icons for all visible light nodes
+
             drawLightIconsOverlay(
                 scene = currentScene,
                 selectedNodeId = selId,
@@ -541,7 +534,7 @@ fun FilamentViewportHost(
                 outlineColor = Color(currentSettings.outlineColorHex)
             )
 
-            // 4. Interactive 3D Move / Rotate / Scale Gizmo
+
             if (selId != null &&
                 currentGizmoTool != GizmoTool.SELECT &&
                 currentInteractionMode != InteractionMode.SCULPT
@@ -565,11 +558,7 @@ fun FilamentViewportHost(
     }
 }
 
-/**
- * Encapsulates Filament 1.69.5 engine resources, in-memory GLB structure rebuilding,
- * zero-rebuild TransformManager updates, procedural cubemap IBL/Skybox synchronization,
- * and mobile-optimized PostProcessSettings + ShadingMode application.
- */
+
 private class FilamentSession private constructor(
     val appContext: Context,
     val engine: Engine,
@@ -635,7 +624,7 @@ private class FilamentSession private constructor(
             view.scene = filamentScene
             view.camera = filamentCamera
 
-            // Disable automatic dynamic resolution downgrade; use explicit settings.renderScale instead
+
             view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
                 enabled = false
             }
@@ -758,7 +747,7 @@ private class FilamentSession private constructor(
         lastLightEnvSignature = sig
 
         runCatching {
-            // Destroy previous light entities cleanly
+
             for (entity in activeLightEntities) {
                 filamentScene.removeEntity(entity)
                 engine.destroyEntity(entity)
@@ -788,7 +777,7 @@ private class FilamentSession private constructor(
             val isSolid = shadingMode == ShadingMode.SOLID
 
             if (isMatCap) {
-                // Studio key light for warm clay MatCap look
+
                 val keyEntity = EntityManager.get().create()
                 LightManager.Builder(LightManager.Type.DIRECTIONAL)
                     .color(1.0f, 0.94f, 0.86f)
@@ -891,8 +880,7 @@ private class FilamentSession private constructor(
                 directLightCount++
             }
 
-            // Only spawn a fallback studio light if the scene has NO light nodes at all.
-            // If the user explicitly disabled (unchecked) their lights in Hierarchy, respect that!
+
             val hasAnyLightNode = scene.nodes.any { it.type == NodeType.LIGHT }
             if (directLightCount == 0 && !hasAnyLightNode) {
                 val fallbackEntity = EntityManager.get().create()
@@ -921,13 +909,13 @@ private class FilamentSession private constructor(
             val diffB = (mixSkyB - groundRgb[2]) * 0.35f
 
             val shBands = floatArrayOf(
-                // Band 0 (DC ambient)
+
                 avgR, avgG, avgB,
-                // Band 1 (Y, Z, X linear directional)
+
                 diffR, diffG, diffB,
                 avgR * 0.14f, avgG * 0.14f, avgB * 0.16f,
                 avgR * 0.10f, avgG * 0.10f, avgB * 0.12f,
-                // Band 2 (5 quadratic harmonics for smooth studio fill)
+
                 0.04f, 0.04f, 0.05f,
                 0.03f, 0.03f, 0.04f,
                 diffR * 0.25f, diffG * 0.25f, diffB * 0.25f,
@@ -935,7 +923,7 @@ private class FilamentSession private constructor(
                 0.03f, 0.03f, 0.03f
             )
 
-            // Cached 64x64 RGBA8 Studio Cubemap per EnvironmentPreset for zero-reallocation preset switching
+
             val cubemap = envCubemapCache.getOrPut(effectivePreset) {
                 buildStudioCubemapTexture(
                     engine = engine,
@@ -1016,10 +1004,10 @@ private class FilamentSession private constructor(
             val isMatCap = shadingMode == ShadingMode.MATCAP
             view.isPostProcessingEnabled = if (isSolid || isMatCap) true else pp.enabled
 
-            // Skybox visibility toggle
+
             filamentScene.skybox = if (pp.showSkybox) currentSkybox else null
 
-            // Color Grading & Tone Mapping (all 7 Filament 1.69.5 tone mappers)
+
             val toneMapper: ToneMapper = when {
                 isSolid || isMatCap -> ToneMapper.ACES()
                 else -> when (pp.toneMapping) {
@@ -1049,7 +1037,7 @@ private class FilamentSession private constructor(
                         .gamutMapping(false)
                 }
                 isMatCap -> {
-                    // Warm clay tint
+
                     gradingBuilder
                         .exposure(1.08f)
                         .contrast(1.12f)
@@ -1077,7 +1065,7 @@ private class FilamentSession private constructor(
             currentColorGrading?.let { old -> engine.destroyColorGrading(old) }
             currentColorGrading = newGrading
 
-            // Ambient Occlusion (SSAO / GTAO + SSCT) with anti-banding bias & bilateral filter
+
             view.ambientOcclusionOptions = view.ambientOcclusionOptions.apply {
                 enabled = pp.ssaoEnabled
                 aoType = if (pp.aoType == FilamentAoType.GTAO) {
@@ -1091,7 +1079,7 @@ private class FilamentSession private constructor(
                 radius = pp.ssaoRadius
                 intensity = pp.ssaoIntensity
                 power = pp.ssaoPower
-                bias = pp.ssaoBias // default 0.025f eliminates flat-face banding
+                bias = pp.ssaoBias
                 bilateralThreshold = pp.ssaoBilateralThreshold
                 minHorizonAngleRad = pp.ssaoMinHorizonAngleRad
                 resolution = pp.ssaoResolution
@@ -1100,7 +1088,7 @@ private class FilamentSession private constructor(
                 ssctIntensity = pp.ssctIntensity
             }
 
-            // Global Filament Shadows (PCF / VSM / DPCF / PCSS) — Properties panel always drives view directly
+
             view.setShadowingEnabled(pp.shadowingEnabled)
             view.setShadowType(pp.shadowType.toFilamentShadowType())
             view.softShadowOptions = view.softShadowOptions.apply {
@@ -1114,7 +1102,7 @@ private class FilamentSession private constructor(
                 highPrecision = pp.vsmHighPrecision
             }
 
-            // Bloom & Lens Flare
+
             view.bloomOptions = view.bloomOptions.apply {
                 enabled = if (isSolid) false else pp.bloomEnabled
                 strength = pp.bloomStrength
@@ -1132,7 +1120,7 @@ private class FilamentSession private constructor(
                 haloThickness = pp.bloomHaloThickness
             }
 
-            // Depth of Field (DOF)
+
             view.depthOfFieldOptions = view.depthOfFieldOptions.apply {
                 enabled = if (isSolid || isMatCap) false else pp.dofEnabled
                 cocScale = pp.dofCocScale
@@ -1140,7 +1128,7 @@ private class FilamentSession private constructor(
                 nativeResolution = pp.dofNativeResolution
             }
 
-            // Screen-Space Reflections (SSR) & Refraction
+
             view.screenSpaceReflectionsOptions = view.screenSpaceReflectionsOptions.apply {
                 enabled = if (isSolid) false else (pp.ssrEnabled || settings.ssrEnabled)
                 thickness = pp.ssrThickness
@@ -1150,7 +1138,7 @@ private class FilamentSession private constructor(
             }
             view.setScreenSpaceRefractionEnabled(pp.screenSpaceRefraction)
 
-            // Vignette
+
             view.vignetteOptions = view.vignetteOptions.apply {
                 enabled = if (isSolid) false else pp.vignetteEnabled
                 midPoint = pp.vignetteMidPoint
@@ -1159,7 +1147,7 @@ private class FilamentSession private constructor(
                 color = floatArrayOf(0f, 0f, 0f, pp.vignetteStrength)
             }
 
-            // Fog
+
             view.fogOptions = view.fogOptions.apply {
                 enabled = pp.fogEnabled
                 density = pp.fogDensity
@@ -1174,7 +1162,7 @@ private class FilamentSession private constructor(
                 color = pp.fogColor.copyOf(3)
             }
 
-            // Anti-Aliasing, Dithering & Pipeline
+
             view.antiAliasing = if (pp.fxaaEnabled && settings.fxaaEnabled) {
                 View.AntiAliasing.FXAA
             } else {
@@ -1313,7 +1301,7 @@ private class FilamentSession private constructor(
                         b = horizonB + (groundRgb[2] - horizonB) * t
                     }
 
-                    // Crisp overhead & key/rim studio softboxes for specular reflections
+
                     val keyDot = max(0f, nx * keyDir.x + ny * keyDir.y + nz * keyDir.z)
                     val keyPanel = keyDot.pow(18f) * 0.95f + keyDot.pow(4f) * 0.18f
                     val rimDot = max(0f, nx * rimDir.x + ny * rimDir.y + nz * rimDir.z)
@@ -1339,12 +1327,12 @@ private class FilamentSession private constructor(
     }
 
     private fun cubemapDirection(face: Int, u: Float, v: Float): Triple<Float, Float, Float> = when (face) {
-        0 -> Triple(1f, -v, -u)   // +X
-        1 -> Triple(-1f, -v, u)   // -X
-        2 -> Triple(u, 1f, v)     // +Y
-        3 -> Triple(u, -1f, -v)   // -Y
-        4 -> Triple(u, -v, 1f)    // +Z
-        else -> Triple(-u, -v, -1f) // -Z
+        0 -> Triple(1f, -v, -u)
+        1 -> Triple(-1f, -v, u)
+        2 -> Triple(u, 1f, v)
+        3 -> Triple(u, -1f, -v)
+        4 -> Triple(u, -v, 1f)
+        else -> Triple(-u, -v, -1f)
     }
 
     private fun computeStructureSignature(scene: StudioScene, showGrid: Boolean): Int {
@@ -1450,9 +1438,6 @@ private fun FilamentBloomBlendMode.toFilamentBloomBlendMode(): View.BloomOptions
     FilamentBloomBlendMode.INTERPOLATE -> View.BloomOptions.BlendMode.INTERPOLATE
 }
 
-// =============================================================================
-// Lightweight Compose Canvas 3D Projection Overlay Helpers
-// =============================================================================
 
 private fun projectWorldToCanvas(world: Vec3, vp: Mat4, width: Float, height: Float): Offset? {
     val clip = vp * Vec4(world.x, world.y, world.z, 1f)
@@ -1513,14 +1498,14 @@ private val AABB_EDGE_INDICES = intArrayOf(
 
 private class SelectedOutlineCache(
     val mesh: MeshData,
-    val localAabbCorners: FloatArray, // 8 corners * 3 floats
+    val localAabbCorners: FloatArray,
     val edgeV0: IntArray,
     val edgeV1: IntArray,
     val edgeTri0: IntArray,
     val edgeTri1: IntArray,
-    val triNormals: FloatArray,       // triCount * 3 floats (local space)
-    val triCenters: FloatArray,       // triCount * 3 floats (local space)
-    val triFrontFacing: BooleanArray  // reusable per-frame scratch (zero GC)
+    val triNormals: FloatArray,
+    val triCenters: FloatArray,
+    val triFrontFacing: BooleanArray
 ) {
     val edgeCount: Int get() = edgeV0.size
     val triCount: Int get() = triFrontFacing.size
@@ -1562,7 +1547,7 @@ private fun buildSelectedOutlineCache(mesh: MeshData): SelectedOutlineCache {
     val triNormals = FloatArray(triCount * 3)
     val triCenters = FloatArray(triCount * 3)
 
-    // Precompute unique edge -> adjacent triangle pairs ONCE per selection/mesh change
+
     val edgeMap = HashMap<Long, Int>(triCount * 2)
     val eV0 = ArrayList<Int>(triCount * 2)
     val eV1 = ArrayList<Int>(triCount * 2)
@@ -1692,7 +1677,7 @@ private fun DrawScope.drawSelectedOutlineOverlay(
         val halfW = width * 0.5f
         val halfH = height * 0.5f
 
-        // Zero-allocation silhouette projection from precomputed local edge pairs
+
         if (outlineCache != null && outlineCache.edgeCount > 0 && outlineCache.triCount > 0) {
             val det = worldUpper3x3Determinant(world)
             if (abs(det) > 1e-8f) {
@@ -1749,7 +1734,7 @@ private fun DrawScope.drawSelectedOutlineOverlay(
             }
         }
 
-        // Zero-allocation oriented bounding box wireframe fallback from cached local AABB corners
+
         val corners = outlineCache?.localAabbCorners ?: run {
             val aabb = mesh.computeAABB()
             val mn = aabb.min
@@ -1771,7 +1756,7 @@ private fun DrawScope.drawSelectedOutlineOverlay(
             )
         }
     } else {
-        // Non-mesh node selection ring
+
         val pos = Vec3(world.m[12], world.m[13], world.m[14])
         val pt = projectWorldToCanvas(pos, vp, width, height) ?: return
         drawCircle(
@@ -1804,7 +1789,7 @@ private fun DrawScope.drawLightIconsOverlay(
         val tint = Color(r, g, b, 0.95f)
         val isSelected = node.id == selectedNodeId
 
-        // Soft halo + crisp core bulb
+
         drawCircle(color = tint.copy(alpha = 0.24f), radius = 16f, center = center)
         drawCircle(color = tint, radius = 6.5f, center = center)
         drawCircle(
@@ -1814,7 +1799,7 @@ private fun DrawScope.drawLightIconsOverlay(
             style = Stroke(width = if (isSelected) 2.6f else 1.6f)
         )
 
-        // Radiating rays around the light icon
+
         for (k in 0 until 8) {
             val angle = (k * PI / 4.0).toFloat()
             val inner = 13f
@@ -1848,9 +1833,9 @@ private fun DrawScope.drawTransformGizmoOverlay(
 
     val axes = arrayOf(Vec3.UNIT_X, Vec3.UNIT_Y, Vec3.UNIT_Z)
     val colors = arrayOf(
-        Color(0xFFF23D3D), // X Red
-        Color(0xFF3DE057), // Y Green
-        Color(0xFF3D8AFA)  // Z Blue
+        Color(0xFFF23D3D),
+        Color(0xFF3DE057),
+        Color(0xFF3D8AFA)
     )
     val highlight = Color(0xFFFFEB3D)
 

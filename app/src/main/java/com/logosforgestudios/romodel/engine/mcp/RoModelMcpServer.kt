@@ -23,7 +23,10 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.OutputStream
+import java.io.IOException
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -31,13 +34,12 @@ import java.net.SocketException
 import java.net.URI
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
-/**
- * Embedded Model Context Protocol (MCP) Streamable HTTP Server (protocol 2025-03-26)
- * + Outbound Cloud WebSocket Relay Client for RoModel Studio.
- */
+
 class RoModelMcpServer(
     private val viewModel: StudioViewModel,
     initialSessionCode: String = generateSessionCode(),
@@ -120,6 +122,7 @@ class RoModelMcpServer(
     private var acceptJob: Job? = null
     private var relayJob: Job? = null
     private var relaySocket: Socket? = null
+    private val lifecycleLock = Any()
     private val wsWriteLock = Any()
     private val rng = SecureRandom()
 
@@ -136,14 +139,16 @@ class RoModelMcpServer(
         private set
 
     @Volatile
+    private var boundLoopbackOnly: Boolean = true
+
+    @Volatile
     var sessionCode: String = initialSessionCode.trim().uppercase(Locale.US)
         private set
 
     @Volatile
     private var relayBaseUrl: String = DEFAULT_CLOUD_RELAY_URL
 
-    @Volatile
-    private var requestCount: Int = 0
+    private val requestCount = AtomicInteger(0)
 
     @Volatile
     private var lastAction: String? = null
@@ -155,14 +160,20 @@ class RoModelMcpServer(
         }
     }
 
-    fun currentLocalUrl(): String = if (isRunning) "http://${getLocalIpAddress()}:$port/mcp" else ""
+    fun currentLocalUrl(): String {
+        if (!isRunning) return ""
+        val host = if (boundLoopbackOnly) "127.0.0.1" else getLocalIpAddress()
+        return "http://$host:$port/mcp"
+    }
 
     fun currentPublicUrl(): String = buildPublicUrl(relayBaseUrl, sessionCode)
 
     private fun ensureScope(): CoroutineScope {
-        val existing = scope
-        if (existing != null && existing.isActive) return existing
-        return CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scope = it }
+        synchronized(lifecycleLock) {
+            val existing = scope
+            if (existing != null && existing.isActive) return existing
+            return CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scope = it }
+        }
     }
 
     private fun emitStatus(action: String? = lastAction) {
@@ -172,65 +183,71 @@ class RoModelMcpServer(
             currentLocalUrl(),
             isRelayConnected,
             currentPublicUrl(),
-            requestCount,
+            requestCount.get(),
             lastAction
         )
     }
 
-    // -------------------------------------------------------------------------
-    // Local LAN HTTP Server Lifecycle
-    // -------------------------------------------------------------------------
+    fun start(listenPort: Int = DEFAULT_PORT, bindAllInterfaces: Boolean = false): Result<String> {
+        synchronized(lifecycleLock) {
+            if (isRunning) return Result.success(currentLocalUrl())
+            return runCatching {
+                val socket = ServerSocket()
+                socket.reuseAddress = true
+                val bindAddr = if (bindAllInterfaces) {
+                    InetSocketAddress(listenPort)
+                } else {
+                    InetSocketAddress(InetAddress.getByName("127.0.0.1"), listenPort)
+                }
+                socket.bind(bindAddr)
+                serverSocket = socket
+                port = socket.localPort
+                boundLoopbackOnly = !bindAllInterfaces
+                isRunning = true
 
-    fun start(listenPort: Int = DEFAULT_PORT): Result<String> {
-        if (isRunning) return Result.success(currentLocalUrl())
-        return runCatching {
-            val socket = ServerSocket(listenPort)
-            socket.reuseAddress = true
-            serverSocket = socket
-            port = listenPort
-            isRunning = true
+                val s = ensureScope()
+                val url = currentLocalUrl()
+                CrashLogger.log("MCP Local Server started at $url")
+                emitStatus("Listening on port $port")
 
-            val s = ensureScope()
-            val url = currentLocalUrl()
-            CrashLogger.log("MCP Local Server started at $url")
-            emitStatus("Listening on port $listenPort")
-
-            acceptJob = s.launch {
-                while (isActive && isRunning) {
-                    try {
-                        val client = socket.accept()
-                        launch { handleClient(client) }
-                    } catch (_: SocketException) {
-                        break
-                    } catch (e: Throwable) {
-                        Log.w(TAG, "MCP accept error: ${e.message}")
+                acceptJob = s.launch {
+                    while (isActive && isRunning) {
+                        try {
+                            val client = socket.accept()
+                            launch { handleClient(client) }
+                        } catch (_: SocketException) {
+                            break
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "MCP accept error: ${e.message}")
+                        }
                     }
                 }
+                url
+            }.onFailure { err ->
+                isRunning = false
+                runCatching { serverSocket?.close() }
+                serverSocket = null
+                CrashLogger.recordError(viewModel.getApplication<Application>(), "MCP Server Start Failed", err)
+                emitStatus("Start failed: ${err.message}")
             }
-            url
-        }.onFailure { err ->
-            isRunning = false
-            CrashLogger.recordError(viewModel.getApplication<Application>(), "MCP Server Start Failed", err)
-            emitStatus("Start failed: ${err.message}")
         }
     }
 
     fun stop() {
-        isRunning = false
-        runCatching { serverSocket?.close() }
-        serverSocket = null
-        acceptJob?.cancel()
-        acceptJob = null
-        disconnectRelay()
-        scope?.cancel()
-        scope = null
+        synchronized(lifecycleLock) {
+            isRunning = false
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            acceptJob?.cancel()
+            acceptJob = null
+            disconnectRelay(silent = true)
+            scope?.cancel()
+            scope = null
+        }
         CrashLogger.log("MCP Server stopped")
         emitStatus("Stopped")
     }
 
-    // -------------------------------------------------------------------------
-    // Outbound Cloud WebSocket Relay Client (RFC 6455 over TLS, zero deps)
-    // -------------------------------------------------------------------------
 
     fun connectRelay(
         rawBaseUrl: String = DEFAULT_CLOUD_RELAY_URL,
@@ -290,7 +307,15 @@ class RoModelMcpServer(
         val sock: Socket = if (isTls) {
             (SSLSocketFactory.getDefault().createSocket(host, targetPort) as SSLSocket).apply {
                 soTimeout = 60_000
+                val params = sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                sslParameters = params
                 startHandshake()
+                val verifier = HttpsURLConnection.getDefaultHostnameVerifier()
+                if (!verifier.verify(host, session)) {
+                    close()
+                    throw IOException("TLS hostname verification failed for $host")
+                }
             }
         } else {
             Socket(host, targetPort).apply {
@@ -380,6 +405,9 @@ class RoModelMcpServer(
                         0x9 -> sendWsControlFrame(out, 0xA, payload)
                         0xA -> Unit
                         0x1, 0x0 -> {
+                            if (fragmentBuf.size() + payload.size > 4_000_000) {
+                                error("Oversized fragmented WebSocket message")
+                            }
                             fragmentBuf.write(payload)
                             if (fin) {
                                 val text = fragmentBuf.toString("UTF-8")
@@ -466,9 +494,6 @@ class RoModelMcpServer(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Lightweight Local HTTP/1.1 Transport
-    // -------------------------------------------------------------------------
 
     private suspend fun handleClient(client: Socket) {
         client.use { sock ->
@@ -483,15 +508,27 @@ class RoModelMcpServer(
             val path = parts[1].substringBefore('?')
 
             val headers = HashMap<String, String>()
+            var headerCount = 0
             while (true) {
                 val line = readLine(input) ?: break
                 if (line.isEmpty()) break
+                headerCount++
+                if (headerCount > 64) {
+                    writeHttpResponse(output, 431, "Request Header Fields Too Large", JSONObject().put("error", "Too many headers").toString())
+                    return
+                }
                 val colon = line.indexOf(':')
                 if (colon > 0) {
                     val key = line.substring(0, colon).trim().lowercase(Locale.US)
                     val value = line.substring(colon + 1).trim()
                     headers[key] = value
                 }
+            }
+
+            val origin = headers["origin"]
+            if (!origin.isNullOrBlank() && !isAllowedOrigin(origin)) {
+                writeHttpResponse(output, 403, "Forbidden", JSONObject().put("error", "Disallowed Origin").toString())
+                return
             }
 
             if (method == "OPTIONS") {
@@ -507,7 +544,7 @@ class RoModelMcpServer(
                     put("protocol", PROTOCOL_VERSION)
                     put("endpoint", "/mcp")
                     put("relayConnected", isRelayConnected)
-                    put("requests", requestCount)
+                    put("requests", requestCount.get())
                 }
                 writeHttpResponse(output, 200, "OK", health.toString())
                 return
@@ -517,6 +554,15 @@ class RoModelMcpServer(
                 val err = JSONObject().put("error", "Use POST /mcp for MCP JSON-RPC requests")
                 writeHttpResponse(output, 404, "Not Found", err.toString())
                 return
+            }
+
+            if (!boundLoopbackOnly) {
+                val authHeader = headers["authorization"].orEmpty()
+                val expected = "Bearer $sessionCode"
+                if (authHeader != expected) {
+                    writeHttpResponse(output, 401, "Unauthorized", JSONObject().put("error", "Missing or invalid Bearer token").toString())
+                    return
+                }
             }
 
             val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 2_000_000) ?: 0
@@ -542,6 +588,14 @@ class RoModelMcpServer(
         }
     }
 
+    private fun isAllowedOrigin(origin: String): Boolean {
+        val lower = origin.trim().lowercase(Locale.US)
+        return lower.startsWith("http://127.0.0.1") ||
+            lower.startsWith("http://localhost") ||
+            lower.startsWith("https://127.0.0.1") ||
+            lower.startsWith("https://localhost")
+    }
+
     private fun readLine(input: BufferedInputStream): String? {
         val baos = ByteArrayOutputStream(128)
         var prev = -1
@@ -554,6 +608,9 @@ class RoModelMcpServer(
                 val bytes = baos.toByteArray()
                 val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
                 return String(bytes, 0, len, Charsets.UTF_8)
+            }
+            if (baos.size() >= 8192) {
+                throw IOException("HTTP line exceeds 8192 bytes")
             }
             baos.write(b)
             prev = b
@@ -572,10 +629,6 @@ class RoModelMcpServer(
             append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n")
-            append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id\r\n")
-            append("Access-Control-Expose-Headers: Mcp-Session-Id\r\n")
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(Charsets.US_ASCII))
@@ -585,9 +638,6 @@ class RoModelMcpServer(
         output.flush()
     }
 
-    // -------------------------------------------------------------------------
-    // MCP JSON-RPC 2.0 Router (Shared by Local HTTP & Cloud Relay)
-    // -------------------------------------------------------------------------
 
     private suspend fun handleJsonRpc(rawJson: String): JSONObject? {
         val req = runCatching { JSONObject(rawJson) }.getOrElse {
@@ -633,7 +683,7 @@ class RoModelMcpServer(
             val resultText = withContext(Dispatchers.Main) {
                 dispatchStudioTool(toolName, args)
             }
-            requestCount++
+            requestCount.incrementAndGet()
             emitStatus("Ran $toolName")
 
             val content = JSONArray().put(
@@ -661,9 +711,6 @@ class RoModelMcpServer(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Live StudioViewModel Tool Implementations (runs on Main thread)
-    // -------------------------------------------------------------------------
 
     private fun dispatchStudioTool(name: String, args: JSONObject): String {
         return when (name) {
@@ -791,7 +838,12 @@ class RoModelMcpServer(
                         viewModel.replayVfxEmitter(emitterId)
                         JSONObject().put("ok", true).put("playing", emitterId).toString()
                     }
-                    "pause", "toggle" -> {
+                    "pause" -> {
+                        if (emitterId.isEmpty()) error("Missing emitterId")
+                        viewModel.pauseVfxEmitter(emitterId)
+                        JSONObject().put("ok", true).put("paused", emitterId).toString()
+                    }
+                    "toggle" -> {
                         if (emitterId.isEmpty()) error("Missing emitterId")
                         viewModel.toggleVfxEmitterPlay(emitterId)
                         JSONObject().put("ok", true).put("toggled", emitterId).toString()
@@ -1003,11 +1055,11 @@ class RoModelMcpServer(
 
     private fun parseVec3(arr: JSONArray?): Vec3? {
         if (arr == null || arr.length() < 3) return null
-        return Vec3(
-            arr.optDouble(0, 0.0).toFloat(),
-            arr.optDouble(1, 0.0).toFloat(),
-            arr.optDouble(2, 0.0).toFloat()
-        )
+        val x = arr.optDouble(0, 0.0).toFloat()
+        val y = arr.optDouble(1, 0.0).toFloat()
+        val z = arr.optDouble(2, 0.0).toFloat()
+        if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return null
+        return Vec3(x, y, z)
     }
 
     private fun vec3Json(v: Vec3): JSONArray = JSONArray().apply {
@@ -1016,9 +1068,6 @@ class RoModelMcpServer(
         put(v.z.toDouble())
     }
 
-    // -------------------------------------------------------------------------
-    // MCP Tool Schema Definitions
-    // -------------------------------------------------------------------------
 
     private fun buildToolDefinitions(): JSONArray = JSONArray().apply {
         put(toolDef("get_scene_info", "Inspect the current RoModel 3D scene hierarchy, transforms, mesh counts, VFX emitters, and timeline state.", JSONObject()))

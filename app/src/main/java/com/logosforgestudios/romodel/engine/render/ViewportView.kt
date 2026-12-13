@@ -25,10 +25,7 @@ import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import kotlin.math.hypot
 
-/**
- * Composable 3D Viewport powered 100% by Google Filament 1.69.5 (Vulkan + OpenGL ES backends),
- * sharing [ViewportRenderer] for unified camera math, raycast picking, and calibrated 3D gizmos.
- */
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun ViewportView(
@@ -61,9 +58,9 @@ fun ViewportView(
     val currentOnSculptStroke by rememberUpdatedState(onSculptStroke)
     val currentOnSculptStrokeEnd by rememberUpdatedState(onSculptStrokeEnd)
 
-    var filamentFailed by remember { mutableStateOf(false) }
+    var filamentFailed by remember(settings.renderEngine) { mutableStateOf(false) }
 
-    // Keep shared ViewportRenderer state synchronized for picking, camera, and gizmo math
+
     SideEffect {
         renderer.updateScene(scene)
         renderer.selectedNodeId = selectedNodeId
@@ -128,12 +125,7 @@ fun ViewportView(
     }
 }
 
-/**
- * Low-latency multi-touch gesture state machine for the 3D viewport:
- * - 1-finger tap: 3D raycast object selection
- * - 1-finger drag: Gizmo axis transform (if hit), Sculpt stroke (in Sculpt Mode), or Camera Orbit
- * - 2-finger pinch + drag: Simultaneous Camera Zoom & Pan
- */
+
 private class ViewportTouchController(
     private val renderer: ViewportRenderer,
     private val touchSlop: Float,
@@ -309,7 +301,7 @@ private class ViewportTouchController(
 
             MotionEvent.ACTION_POINTER_UP -> {
                 if (mode == GestureMode.TWO_FINGER_NAV && event.pointerCount <= 2) {
-                    // Transition cleanly back to idle until remaining finger lifts to avoid jump
+
                     mode = GestureMode.NONE
                 }
                 return true

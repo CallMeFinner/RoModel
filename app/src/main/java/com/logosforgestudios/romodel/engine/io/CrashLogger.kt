@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
 import android.util.Log
 import java.io.File
 import java.io.PrintWriter
@@ -21,11 +22,13 @@ object CrashLogger {
     private const val MAX_SAVED_LOGS = 20
 
     private val breadcrumbs = ArrayDeque<String>(MAX_BREADCRUMBS)
+    private val writeLock = Any()
     @Volatile
     private var installed = false
     private var appContext: Context? = null
     private var previousHandler: Thread.UncaughtExceptionHandler? = null
 
+    @Synchronized
     fun install(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
@@ -79,7 +82,11 @@ object CrashLogger {
     }
 
     fun getCrashLogDir(context: Context): File {
-        val external = context.getExternalFilesDir("crashlogs")
+        val external = if (Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) {
+            context.getExternalFilesDir("crashlogs")?.takeIf { it.exists() || it.mkdirs() }?.takeIf { it.canWrite() }
+        } else {
+            null
+        }
         val dir = external ?: File(context.filesDir, "crashlogs")
         if (!dir.exists()) dir.mkdirs()
         return dir
@@ -110,14 +117,16 @@ object CrashLogger {
         extraDetails: String?
     ): File {
         val dir = getCrashLogDir(context)
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US).format(Date())
         val reportFile = File(dir, "romodel_crash_$stamp.txt")
         val latestFile = File(dir, "latest_crash.txt")
 
         val report = buildReport(context, title, throwable, extraDetails)
-        reportFile.writeText(report, Charsets.UTF_8)
-        latestFile.writeText(report, Charsets.UTF_8)
-        pruneOldLogs(dir)
+        synchronized(writeLock) {
+            reportFile.writeText(report, Charsets.UTF_8)
+            latestFile.writeText(report, Charsets.UTF_8)
+            pruneOldLogs(dir)
+        }
         Log.e(TAG, "Saved crash report to ${reportFile.absolutePath}")
         return reportFile
     }
