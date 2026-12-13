@@ -14,6 +14,7 @@ import com.logosforgestudios.romodel.engine.io.CrashLogger
 import com.logosforgestudios.romodel.engine.io.ModelExchange
 import com.logosforgestudios.romodel.engine.io.ModelImporter
 import com.logosforgestudios.romodel.engine.io.ProjectStorage
+import com.logosforgestudios.romodel.engine.mcp.RoModelMcpServer
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.mesh.Axis
 import com.logosforgestudios.romodel.engine.mesh.MeshOperations
@@ -100,6 +101,10 @@ data class StudioUiState(
     val showGrid: Boolean = true,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
+    val mcpRunning: Boolean = false,
+    val mcpUrl: String = "",
+    val mcpRequestCount: Int = 0,
+    val mcpLastAction: String? = null,
     val statusMessage: String? = null,
     val sceneVersion: Int = 0
 ) {
@@ -130,6 +135,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var lastSculptLocalHit: Vec3? = null
     private var previousNonWireframeShading: ShadingMode = ShadingMode.PBR
 
+    private val mcpServer by lazy {
+        RoModelMcpServer(this) { running, url, count, lastAction ->
+            _uiState.update { state ->
+                state.copy(
+                    mcpRunning = running,
+                    mcpUrl = url,
+                    mcpRequestCount = count,
+                    mcpLastAction = lastAction
+                )
+            }
+        }
+    }
+
     private val initialScene: StudioScene = createStarterScene()
     private val _uiState = MutableStateFlow(
         StudioUiState(
@@ -145,6 +163,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Optional hook registered by the active viewport to capture a GLES3 framebuffer PNG. */
     var onRenderViewportRequest: (((Bitmap) -> Unit) -> Unit)? = null
+
+    // -------------------------------------------------------------------------
+    // Embedded MCP Server Control
+    // -------------------------------------------------------------------------
+
+    fun toggleMcpServer(port: Int = RoModelMcpServer.DEFAULT_PORT) {
+        if (mcpServer.isRunning) {
+            stopMcpServer()
+        } else {
+            startMcpServer(port)
+        }
+    }
+
+    fun startMcpServer(port: Int = RoModelMcpServer.DEFAULT_PORT) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = mcpServer.start(port)
+            result.onSuccess { url ->
+                setStatus("MCP Server active at $url")
+            }.onFailure { err ->
+                setStatus("MCP Server error: ${err.message ?: "port busy"}")
+            }
+        }
+    }
+
+    fun stopMcpServer() {
+        viewModelScope.launch(Dispatchers.IO) {
+            mcpServer.stop()
+            setStatus("MCP Server stopped")
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Project Persistence
@@ -1649,6 +1697,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         playbackJob?.cancel()
         playbackJob = null
+        if (_uiState.value.mcpRunning) {
+            runCatching { mcpServer.stop() }
+        }
         super.onCleared()
     }
 

@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
@@ -80,6 +81,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -96,11 +98,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.logosforgestudios.romodel.engine.math.AABB
 import com.logosforgestudios.romodel.engine.math.Vec3
+import com.logosforgestudios.romodel.engine.mcp.RoModelMcpServer
 import com.logosforgestudios.romodel.engine.render.ViewportRenderer
 import com.logosforgestudios.romodel.engine.render.ViewportView
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
@@ -122,6 +128,7 @@ fun StudioScreen(
     val renderer = remember { ViewportRenderer() }
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showMcpDialog by remember { mutableStateOf(false) }
     var showHierarchy by remember { mutableStateOf(true) }
     var showJoystick by remember { mutableStateOf(true) }
 
@@ -241,6 +248,7 @@ fun StudioScreen(
                 showTimeline = state.timelineExpanded,
                 showHierarchy = showHierarchy,
                 showInspector = state.inspectorExpanded,
+                mcpRunning = state.mcpRunning,
                 onBackToHub = onBackToHub,
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
@@ -250,6 +258,7 @@ fun StudioScreen(
                 onOpenExportDialog = { showExportDialog = true },
                 onSave = { viewModel.saveProject() },
                 onToggleGrid = { viewModel.toggleGrid() },
+                onOpenMcp = { showMcpDialog = true },
                 onOpenSettings = onOpenSettings,
                 onToggleTimeline = { viewModel.toggleTimeline() },
                 onToggleHierarchy = { showHierarchy = !showHierarchy },
@@ -563,6 +572,143 @@ fun StudioScreen(
             }
         )
     }
+
+    if (showMcpDialog) {
+        McpServerDialog(
+            running = state.mcpRunning,
+            url = state.mcpUrl,
+            requestCount = state.mcpRequestCount,
+            lastAction = state.mcpLastAction,
+            onToggleServer = { viewModel.toggleMcpServer() },
+            onShowMessage = { viewModel.showTooltip(it) },
+            onDismiss = { showMcpDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun McpServerDialog(
+    running: Boolean,
+    url: String,
+    requestCount: Int,
+    lastAction: String?,
+    onToggleServer: () -> Unit,
+    onShowMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    val displayUrl = url.ifBlank { "http://${RoModelMcpServer.getLocalIpAddress()}:${RoModelMcpServer.DEFAULT_PORT}/mcp" }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.SmartToy,
+                contentDescription = "RoModel MCP Server",
+                tint = if (running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        title = {
+            Text(
+                text = "RoModel MCP Server",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Connect AI agents (Claude, Cursor, Windsurf, Gemini CLI) directly to your live 3D viewport via Model Context Protocol.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (running) "Server Active (14 Tools)" else "Server Stopped",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (running) "Calls: $requestCount • ${lastAction ?: "Ready"}" else "Tap switch to start on port ${RoModelMcpServer.DEFAULT_PORT}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = running,
+                            onCheckedChange = { onToggleServer() }
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "ENDPOINT (Wi-Fi LAN)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = displayUrl,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "USB ADB: adb forward tcp:8765 tcp:8765 → http://127.0.0.1:8765/mcp",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            FilledTonalButton(
+                onClick = {
+                    val config = RoModelMcpServer.buildClientConfigJson(displayUrl)
+                    clipboard.setText(AnnotatedString(config))
+                    onShowMessage("Copied MCP config JSON to clipboard")
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Copy Config")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -641,6 +787,7 @@ private fun StudioTopBar(
     showTimeline: Boolean,
     showHierarchy: Boolean,
     showInspector: Boolean,
+    mcpRunning: Boolean,
     onBackToHub: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -650,6 +797,7 @@ private fun StudioTopBar(
     onOpenExportDialog: () -> Unit,
     onSave: () -> Unit,
     onToggleGrid: () -> Unit,
+    onOpenMcp: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleTimeline: () -> Unit,
     onToggleHierarchy: () -> Unit,
@@ -807,6 +955,15 @@ private fun StudioTopBar(
                     active = showInspector,
                     iconSizeDp = 19,
                     onClick = onToggleInspector,
+                    onShowTooltip = onShowTooltip
+                )
+                StudioTooltipIconButton(
+                    icon = Icons.Rounded.SmartToy,
+                    label = if (mcpRunning) "MCP Server (Active)" else "MCP AI Server",
+                    active = mcpRunning,
+                    useSecondaryAccent = true,
+                    iconSizeDp = 19,
+                    onClick = onOpenMcp,
                     onShowTooltip = onShowTooltip
                 )
                 StudioTooltipIconButton(
