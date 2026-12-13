@@ -127,7 +127,8 @@ private data class OutlineColorPreset(
 )
 
 private val OUTLINE_COLOR_SWATCHES = listOf(
-    OutlineColorPreset("Blue", 0xFF4DA3FFL),
+    OutlineColorPreset("Orange", 0xFFFF8A2BL),
+    OutlineColorPreset("Blue", 0xFF528BFFL),
     OutlineColorPreset("Cyan", 0xFF22D3EEL),
     OutlineColorPreset("Mint", 0xFF34D399L),
     OutlineColorPreset("Violet", 0xFFA78BFAL),

@@ -85,7 +85,7 @@ data class PostProcessSettings(
 
     val ambientIntensity: Float = 1.0f,
     val environmentPreset: EnvironmentPreset = EnvironmentPreset.STUDIO_NEUTRAL,
-    val showSkybox: Boolean = true,
+    val showSkybox: Boolean = false,
 
     val toneMapping: ToneMappingMode = ToneMappingMode.ACES_FILMIC,
     val colorGradingQuality: FilamentQuality = FilamentQuality.MEDIUM,
@@ -151,7 +151,7 @@ data class PostProcessSettings(
     val vsmMipmapping: Boolean = false,
     val vsmHighPrecision: Boolean = false,
 
-    val vignetteEnabled: Boolean = true,
+    val vignetteEnabled: Boolean = false,
     val vignetteStrength: Float = 0.22f,
     val vignetteMidPoint: Float = 0.5f,
     val vignetteRoundness: Float = 0.5f,
@@ -773,7 +773,7 @@ data class StudioScene(
     val clips: List<AnimationClip> = emptyList(),
     val activeClipId: String? = null,
     val ambientColor: FloatArray = floatArrayOf(0.18f, 0.20f, 0.24f),
-    val backgroundColor: FloatArray = floatArrayOf(0.11f, 0.12f, 0.15f),
+    val backgroundColor: FloatArray = floatArrayOf(0.157f, 0.165f, 0.180f),
     val postProcess: PostProcessSettings = PostProcessSettings(),
     val vfxEmitters: List<VfxEmitterRecord> = emptyList()
 ) {
@@ -845,7 +845,7 @@ data class StudioScene(
 
 data class StudioSettings(
     val unitSystem: UnitSystem = UnitSystem.METERS,
-    val themePreset: ThemePreset = ThemePreset.DYNAMIC_MATERIAL_YOU,
+    val themePreset: ThemePreset = ThemePreset.STUDIO_DARK,
     val shadingMode: ShadingMode = ShadingMode.PBR,
     val showGrid: Boolean = true,
     val showAxes: Boolean = true,
@@ -860,7 +860,7 @@ data class StudioSettings(
     val targetFps: Int = 0,
     val gizmoSensitivity: Float = 1.0f,
     val orbitSensitivity: Float = 1.0f,
-    val outlineColorHex: Long = 0xFF4DA3FFL,
+    val outlineColorHex: Long = 0xFFFF8A2BL,
     val outlineThickness: Float = 1.0f,
     val showStatsOverlay: Boolean = true,
     val renderScale: Float = 1.0f,

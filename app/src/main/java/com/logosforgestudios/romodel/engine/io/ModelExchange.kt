@@ -35,32 +35,20 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/**
- * Multi-format 3D asset exchange engine for RoModel.
- * Supports Wavefront OBJ (+ MTL), Binary/ASCII STL, glTF 2.0 Binary (GLB),
- * and Roblox Studio / RuStudio XML Model & KeyframeSequence (RBXMX).
- */
+
 object ModelExchange {
 
-    private const val GLB_MAGIC = 0x46546C67       // "glTF"
+    private const val GLB_MAGIC = 0x46546C67
     private const val GLB_VERSION = 2
-    private const val GLB_CHUNK_JSON = 0x4E4F534A  // "JSON"
-    private const val GLB_CHUNK_BIN = 0x004E4942   // "BIN\0"
+    private const val GLB_CHUNK_JSON = 0x4E4F534A
+    private const val GLB_CHUNK_BIN = 0x004E4942
 
     private const val GL_ARRAY_BUFFER = 34962
     private const val GL_ELEMENT_ARRAY_BUFFER = 34963
     private const val GL_UNSIGNED_INT = 5125
     private const val GL_FLOAT = 5126
 
-    // =========================================================================
-    // Wavefront OBJ (+ MTL) Import / Export
-    // =========================================================================
 
-    /**
-     * Parses a Wavefront `.obj` stream into an indexed [MeshData].
-     * Supports `v`, `vt`, `vn`, `f` (triangles and convex n-gon fan triangulation),
-     * and negative relative indices. Automatically computes smooth normals if absent.
-     */
     fun importObj(stream: InputStream, name: String): MeshData {
         val rawPositions = ArrayList<Float>(1024)
         val rawNormals = ArrayList<Float>(1024)
@@ -169,7 +157,7 @@ object ModelExchange {
                         }
                     }
 
-                    // Fan triangulate n-gon face
+
                     val anchor = faceIndices[0]
                     if (anchor >= 0) {
                         for (i in 1 until cornerCount - 1) {
@@ -199,10 +187,7 @@ object ModelExchange {
         }
     }
 
-    /**
-     * Exports all visible mesh nodes in [scene] to Wavefront `.obj` and writes a companion `.mtl`
-     * material library next to [outFile].
-     */
+
     fun exportObj(scene: StudioScene, outFile: File): File {
         ensureParentDir(outFile)
         val mtlFile = File(outFile.parentFile, "${outFile.nameWithoutExtension}.mtl")
@@ -298,13 +283,7 @@ object ModelExchange {
         return outFile
     }
 
-    // =========================================================================
-    // STL (Binary & ASCII) Import / Binary Export
-    // =========================================================================
 
-    /**
-     * Parses either a binary or ASCII `.stl` payload into a [MeshData].
-     */
     fun importStl(bytes: ByteArray): MeshData {
         if (bytes.isEmpty()) {
             return MeshData(FloatArray(0), FloatArray(0), FloatArray(0), IntArray(0))
@@ -323,9 +302,7 @@ object ModelExchange {
         }
     }
 
-    /**
-     * Exports all visible mesh nodes in [scene] into a standard little-endian binary `.stl` file.
-     */
+
     fun exportStl(scene: StudioScene, outFile: File): File {
         ensureParentDir(outFile)
         val meshNodes = collectExportableMeshNodes(scene)
@@ -385,15 +362,7 @@ object ModelExchange {
         return outFile
     }
 
-    // =========================================================================
-    // glTF 2.0 Binary (.glb) Export
-    // =========================================================================
 
-    /**
-     * Exports [scene] into a self-contained glTF 2.0 binary (`.glb`) container with
-     * JSON chunk (nodes, hierarchy, meshes, PBR materials, accessors, animations)
-     * and aligned BIN chunk (positions, normals, UVs, indices, animation keyframe buffers).
-     */
     fun exportGlb(scene: StudioScene, outFile: File): File {
         ensureParentDir(outFile)
         val bytes = exportGlbToBytes(scene, useNodeIdsAsNames = false, includeStudioGrid = false)
@@ -403,11 +372,7 @@ object ModelExchange {
         return outFile
     }
 
-    /**
-     * Exports [scene] directly into a self-contained glTF 2.0 binary (`.glb`) byte array in memory.
-     * When [useNodeIdsAsNames] is true, glTF node names are set to `node.id` for 1-to-1 entity lookup.
-     * When [includeStudioGrid] is true, appends a depth-tested 3D studio floor grid mesh.
-     */
+
     fun exportGlbToBytes(
         scene: StudioScene,
         useNodeIdsAsNames: Boolean = false,
@@ -427,7 +392,7 @@ object ModelExchange {
         var usesUnlit = includeStudioGrid
 
         fun appendBufferView(rawBytes: ByteArray, target: Int?): Int {
-            // Pad current BIN stream to 4-byte boundary
+
             val pad = (4 - (binStream.size() % 4)) % 4
             for (i in 0 until pad) binStream.write(0)
             val byteOffset = binStream.size()
@@ -472,10 +437,10 @@ object ModelExchange {
         fun ensureSampler(): Int {
             if (samplersJson.length() == 0) {
                 samplersJson.put(JSONObject().apply {
-                    put("magFilter", 9729) // LINEAR
-                    put("minFilter", 9987) // LINEAR_MIPMAP_LINEAR
-                    put("wrapS", 10497) // REPEAT
-                    put("wrapT", 10497) // REPEAT
+                    put("magFilter", 9729)
+                    put("minFilter", 9987)
+                    put("wrapS", 10497)
+                    put("wrapT", 10497)
                 })
             }
             return 0
@@ -664,7 +629,7 @@ object ModelExchange {
                     })
                     put("indices", idxAcc)
                     put("material", matIndex)
-                    put("mode", 4) // TRIANGLES
+                    put("mode", 4)
                 }
 
                 gltfMeshIndex = meshes.length()
@@ -721,7 +686,7 @@ object ModelExchange {
             )
         }
 
-        // Export animations if clips exist
+
         val animationsJson = JSONArray()
         for (clip in scene.clips) {
             val samplers = JSONArray()
@@ -792,7 +757,7 @@ object ModelExchange {
             }
         }
 
-        // Pad final BIN chunk to 4-byte boundary with 0x00
+
         val binPad = (4 - (binStream.size() % 4)) % 4
         for (i in 0 until binPad) binStream.write(0)
         val binBytes = binStream.toByteArray()
@@ -847,7 +812,7 @@ object ModelExchange {
         jsonChunkHeader.putInt(GLB_CHUNK_JSON)
         out.write(jsonChunkHeader.array())
         out.write(rawJsonBytes)
-        for (i in 0 until jsonPad) out.write(0x20) // ASCII space padding per GLB spec
+        for (i in 0 until jsonPad) out.write(0x20)
 
         if (hasBinChunk) {
             val binChunkHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
@@ -869,7 +834,9 @@ object ModelExchange {
         appendAccessor: (Int, Int, Int, String, FloatArray?, FloatArray?) -> Int
     ) {
         val halfExtent = 12f
-        val lineHalfW = 0.0075f // 0.015m wide quad strips
+        val minorHalfW = 0.012f
+        val majorHalfW = 0.020f
+        val axisHalfW = 0.026f
 
         class GridBatch(
             val name: String,
@@ -884,7 +851,7 @@ object ModelExchange {
 
             fun addQuadStrip(minX: Float, maxX: Float, minZ: Float, maxZ: Float, y: Float) {
                 val baseV = pos.size / 3
-                // 4 corners on XZ plane at height y
+
                 pos.add(minX); pos.add(y); pos.add(minZ)
                 pos.add(minX); pos.add(y); pos.add(maxZ)
                 pos.add(maxX); pos.add(y); pos.add(maxZ)
@@ -898,25 +865,24 @@ object ModelExchange {
             }
         }
 
-        val minor = GridBatch("__ROMODEL_GRID_MINOR__", 0.24f, 0.27f, 0.33f)
-        val major = GridBatch("__ROMODEL_GRID_MAJOR__", 0.38f, 0.43f, 0.51f)
-        val xAxis = GridBatch("__ROMODEL_GRID_X_AXIS__", 0.86f, 0.22f, 0.22f)
-        val zAxis = GridBatch("__ROMODEL_GRID_Z_AXIS__", 0.22f, 0.48f, 0.92f)
+        val minor = GridBatch("__ROMODEL_GRID_MINOR__", 0.048f, 0.054f, 0.065f)
+        val major = GridBatch("__ROMODEL_GRID_MAJOR__", 0.095f, 0.106f, 0.128f)
+        val xAxis = GridBatch("__ROMODEL_GRID_X_AXIS__", 0.68f, 0.075f, 0.075f)
+        val zAxis = GridBatch("__ROMODEL_GRID_Z_AXIS__", 0.065f, 0.22f, 0.72f)
 
         for (i in -12..12) {
             val coord = i.toFloat()
             val isMajor = (i % 5 == 0)
-            // Line parallel to Z (constant X = coord), slightly below y=0 to avoid z-fighting with floor meshes
+
             when {
-                i == 0 -> zAxis.addQuadStrip(-0.012f, 0.012f, -halfExtent, halfExtent, -0.0032f)
-                isMajor -> major.addQuadStrip(coord - lineHalfW, coord + lineHalfW, -halfExtent, halfExtent, -0.0036f)
-                else -> minor.addQuadStrip(coord - lineHalfW, coord + lineHalfW, -halfExtent, halfExtent, -0.0040f)
+                i == 0 -> zAxis.addQuadStrip(-axisHalfW, axisHalfW, -halfExtent, halfExtent, -0.0032f)
+                isMajor -> major.addQuadStrip(coord - majorHalfW, coord + majorHalfW, -halfExtent, halfExtent, -0.0036f)
+                else -> minor.addQuadStrip(coord - minorHalfW, coord + minorHalfW, -halfExtent, halfExtent, -0.0040f)
             }
-            // Line parallel to X (constant Z = coord)
             when {
-                i == 0 -> xAxis.addQuadStrip(-halfExtent, halfExtent, -0.012f, 0.012f, -0.0028f)
-                isMajor -> major.addQuadStrip(-halfExtent, halfExtent, coord - lineHalfW, coord + lineHalfW, -0.0036f)
-                else -> minor.addQuadStrip(-halfExtent, halfExtent, coord - lineHalfW, coord + lineHalfW, -0.0040f)
+                i == 0 -> xAxis.addQuadStrip(-halfExtent, halfExtent, -axisHalfW, axisHalfW, -0.0028f)
+                isMajor -> major.addQuadStrip(-halfExtent, halfExtent, coord - majorHalfW, coord + majorHalfW, -0.0036f)
+                else -> minor.addQuadStrip(-halfExtent, halfExtent, coord - minorHalfW, coord + minorHalfW, -0.0040f)
             }
         }
 
@@ -962,7 +928,7 @@ object ModelExchange {
                 })
                 put("indices", idxAcc)
                 put("material", matIdx)
-                put("mode", 4) // TRIANGLES
+                put("mode", 4)
             })
         }
 
@@ -981,15 +947,7 @@ object ModelExchange {
         }
     }
 
-    // =========================================================================
-    // Roblox Studio / RuStudio XML (.rbxmx) Export
-    // =========================================================================
 
-    /**
-     * Exports [scene] into a `.rbxmx` XML Model file containing Parts (with CFrames,
-     * bounding Sizes, PBR-mapped colors/transparency/materials), Lights, and
-     * KeyframeSequence animation clips ready for direct import into RuStudio / Roblox Studio.
-     */
     fun exportRbxmx(scene: StudioScene, outFile: File): File {
         ensureParentDir(outFile)
         val worldMatrices = computeAllWorldMatrices(scene)
@@ -1101,7 +1059,7 @@ object ModelExchange {
             }
         }
 
-        // Export AnimationClips as Roblox KeyframeSequence items
+
         for (clip in scene.clips) {
             appendRbxKeyframeSequence(sb, scene, clip, ::nextRef)
         }
@@ -1113,23 +1071,7 @@ object ModelExchange {
         return outFile
     }
 
-    // =========================================================================
-    // Internal Helpers
-    // =========================================================================
 
-    /**
-     * Exports [scene] as a Roblox `.rbxm` XML Model with proper MeshPart geometry
-     * encoded as inline base64 Roblox-format mesh data (version 1.00).
-     *
-     * This produces a single file that can be directly imported into Roblox Studio
-     * via "Insert From File" or dragged into the Explorer panel.
-     *
-     * Key differences from exportRbxmx():
-     *  - Uses <Item class="MeshPart"> instead of <Item class="Part">
-     *  - Encodes mesh geometry as a Roblox binary mesh blob (v1.00/v2.00 header)
-     *    embedded inside a <BinaryString name="MeshData"> tag.
-     *  - Outputs a `.rbxm` extension (single-model, not a full `.rbxmx` place).
-     */
     fun exportRbxm(scene: StudioScene, outFile: File): File {
         ensureParentDir(outFile)
         val worldMatrices = computeAllWorldMatrices(scene)
@@ -1175,7 +1117,7 @@ object ModelExchange {
                             ((g * 255f).roundToInt() shl 8) or
                             (b * 255f).roundToInt()
 
-                    // Encode mesh as Roblox binary mesh blob v2.00
+
                     val meshBase64 = encodeRobloxMeshV2(mesh)
 
                     sb.append("    <Item class=\"MeshPart\" referent=\"").append(nextRef()).append("\">\n")
@@ -1200,7 +1142,7 @@ object ModelExchange {
                 }
 
                 NodeType.LIGHT -> {
-                    // Reuse the same light export logic from exportRbxmx
+
                     val light = node.light ?: continue
                     val pos = world.transformPoint(Vec3.ZERO)
                     val rotOnly = extractNormalizedRotation3x3(world)
@@ -1244,7 +1186,7 @@ object ModelExchange {
             }
         }
 
-        // Export KeyframeSequence clips (identical to exportRbxmx)
+
         for (clip in scene.clips) {
             appendRbxKeyframeSequence(sb, scene, clip, ::nextRef)
         }
@@ -1256,43 +1198,31 @@ object ModelExchange {
         return outFile
     }
 
-    /**
-     * Encodes [mesh] as a Roblox binary mesh version 2.00 blob and returns
-     * the result as a Base64 string suitable for embedding in a BinaryString XML tag.
-     *
-     * Roblox v2.00 mesh binary layout:
-     *   [12 bytes]  ASCII header  "version 2.00\n"
-     *   [4  bytes]  sizeof(vertex) = 32
-     *   [4  bytes]  sizeof(face)   = 12
-     *   [4  bytes]  numVertices
-     *   [4  bytes]  numFaces
-     *   per vertex: pos(12) + normal(12) + uv(8) = 32 bytes  (little-endian floats)
-     *   per face:   i0(4) + i1(4) + i2(4) = 12 bytes         (little-endian uint32)
-     */
+
     private fun encodeRobloxMeshV2(mesh: MeshData): String {
         val vCount = mesh.vertexCount
         val fCount = mesh.triangleCount
-        // Header: "version 2.00\n"
+
         val header = "version 2.00\n".toByteArray(Charsets.US_ASCII)
         val totalBytes = header.size + 4 + 4 + 4 + 4 + vCount * 32 + fCount * 12
         val buf = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(header)
-        buf.putInt(32)      // sizeof vertex
-        buf.putInt(12)      // sizeof face
+        buf.putInt(32)
+        buf.putInt(12)
         buf.putInt(vCount)
         buf.putInt(fCount)
 
         for (v in 0 until vCount) {
             val p = v * 3
-            // position (Roblox coord system: X right, Y up, -Z forward — matches Unity/glTF)
+
             buf.putFloat(if (p     < mesh.vertices.size) mesh.vertices[p]     else 0f)
             buf.putFloat(if (p + 1 < mesh.vertices.size) mesh.vertices[p + 1] else 0f)
             buf.putFloat(if (p + 2 < mesh.vertices.size) mesh.vertices[p + 2] else 0f)
-            // normal
+
             buf.putFloat(if (p     < mesh.normals.size) mesh.normals[p]     else 0f)
             buf.putFloat(if (p + 1 < mesh.normals.size) mesh.normals[p + 1] else 1f)
             buf.putFloat(if (p + 2 < mesh.normals.size) mesh.normals[p + 2] else 0f)
-            // uv  (Roblox V is flipped: rbxV = 1 - v)
+
             val u = v * 2
             buf.putFloat(if (u     < mesh.uvs.size) mesh.uvs[u]     else 0f)
             buf.putFloat(if (u + 1 < mesh.uvs.size) 1f - mesh.uvs[u + 1] else 0f)
@@ -1440,7 +1370,7 @@ object ModelExchange {
             val v0x = bb.float; val v0y = bb.float; val v0z = bb.float
             val v1x = bb.float; val v1y = bb.float; val v1z = bb.float
             val v2x = bb.float; val v2y = bb.float; val v2z = bb.float
-            bb.short // attribute byte count
+            bb.short
 
             val nLen = sqrt(nx * nx + ny * ny + nz * nz)
             if (nLen <= 1e-6f) {
@@ -1649,7 +1579,7 @@ object ModelExchange {
         val c0 = Vec3(m[0], m[1], m[2]).normalized().let { if (it.lengthSquared() > 1e-8f) it else Vec3.UNIT_X }
         val c1 = Vec3(m[4], m[5], m[6]).normalized().let { if (it.lengthSquared() > 1e-8f) it else Vec3.UNIT_Y }
         val c2 = Vec3(m[8], m[9], m[10]).normalized().let { if (it.lengthSquared() > 1e-8f) it else Vec3.UNIT_Z }
-        // Row-major R00, R01, R02, R10, R11, R12, R20, R21, R22
+
         return floatArrayOf(
             c0.x, c1.x, c2.x,
             c0.y, c1.y, c2.y,
@@ -1699,7 +1629,7 @@ object ModelExchange {
         sb.append("      <Properties>\n")
         sb.append("        <string name=\"Name\">").append(xmlEscape(clip.name)).append("</string>\n")
         sb.append("        <bool name=\"Loop\">").append(clip.loop).append("</bool>\n")
-        sb.append("        <token name=\"Priority\">2</token>\n") // Action priority
+        sb.append("        <token name=\"Priority\">2</token>\n")
         sb.append("      </Properties>\n")
 
         for (timeSec in timeSet) {
@@ -1747,19 +1677,19 @@ object ModelExchange {
     }
 
     private fun mapMaterialToRobloxEnum(mat: MaterialData): Int = when {
-        mat.emissiveStrength > 0.25f -> 288    // Neon
-        mat.opacity < 0.85f -> 1568            // Glass
-        mat.metallic >= 0.55f -> 1088          // Metal
-        mat.roughness <= 0.35f -> 272          // SmoothPlastic
-        else -> 256                            // Plastic
+        mat.emissiveStrength > 0.25f -> 288
+        mat.opacity < 0.85f -> 1568
+        mat.metallic >= 0.55f -> 1088
+        mat.roughness <= 0.35f -> 272
+        else -> 256
     }
 
     private fun mapEasingToRobloxTokens(easing: EasingType): Pair<Int, Int> = when (easing) {
-        EasingType.LINEAR -> 0 to 0        // Linear, In
-        EasingType.STEP -> 1 to 0          // Constant, In
-        EasingType.EASE_IN -> 4 to 0       // Cubic, In
-        EasingType.EASE_OUT -> 4 to 1      // Cubic, Out
-        EasingType.EASE_IN_OUT -> 4 to 2   // Cubic, InOut
+        EasingType.LINEAR -> 0 to 0
+        EasingType.STEP -> 1 to 0
+        EasingType.EASE_IN -> 4 to 0
+        EasingType.EASE_OUT -> 4 to 1
+        EasingType.EASE_IN_OUT -> 4 to 2
     }
 
     private fun xmlEscape(text: String): String = buildString(text.length) {

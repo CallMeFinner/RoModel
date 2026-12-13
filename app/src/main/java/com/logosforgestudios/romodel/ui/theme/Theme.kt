@@ -18,21 +18,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.logosforgestudios.romodel.engine.scene.ThemePreset
 
-// Warm Obsidian + Amber + Cyan Studio Palette
-private val StudioAmberPrimary = Color(0xFFFFB547)
-private val StudioAmberOnPrimary = Color(0xFF2C1700)
-private val StudioAmberContainer = Color(0xFF4A2B00)
-private val StudioAmberOnContainer = Color(0xFFFFDDB3)
+private val StudioBluePrimary = Color(0xFF528BFF)
+private val StudioBlueOnPrimary = Color(0xFF0A1930)
+private val StudioBlueContainer = Color(0xFF233B66)
+private val StudioBlueOnContainer = Color(0xFFD6E4FF)
 
-private val StudioCyanSecondary = Color(0xFF5CE1E6)
-private val StudioCyanOnSecondary = Color(0xFF00363A)
-private val StudioCyanContainer = Color(0xFF004F54)
-private val StudioCyanOnContainer = Color(0xFFA6F3F6)
+private val StudioOrangeSecondary = Color(0xFFFF9640)
+private val StudioOrangeOnSecondary = Color(0xFF2E1500)
+private val StudioOrangeContainer = Color(0xFF522B08)
+private val StudioOrangeOnContainer = Color(0xFFFFDCC2)
 
-private val StudioMintTertiary = Color(0xFF8CD9B6)
-private val StudioMintOnTertiary = Color(0xFF003826)
-private val StudioMintContainer = Color(0xFF00513A)
-private val StudioMintOnContainer = Color(0xFFB3F2D4)
+private val StudioTealTertiary = Color(0xFF58C7A6)
+private val StudioTealOnTertiary = Color(0xFF002E22)
+private val StudioTealContainer = Color(0xFF164A3B)
+private val StudioTealOnContainer = Color(0xFFC2F3E3)
 
 private val StudioError = Color(0xFFFFB4AB)
 private val StudioOnError = Color(0xFF690005)
@@ -40,67 +39,67 @@ private val StudioErrorContainer = Color(0xFF93000A)
 private val StudioOnErrorContainer = Color(0xFFFFDAD6)
 
 val StudioDarkColorScheme: ColorScheme = darkColorScheme(
-    primary = StudioAmberPrimary,
-    onPrimary = StudioAmberOnPrimary,
-    primaryContainer = StudioAmberContainer,
-    onPrimaryContainer = StudioAmberOnContainer,
-    secondary = StudioCyanSecondary,
-    onSecondary = StudioCyanOnSecondary,
-    secondaryContainer = StudioCyanContainer,
-    onSecondaryContainer = StudioCyanOnContainer,
-    tertiary = StudioMintTertiary,
-    onTertiary = StudioMintOnTertiary,
-    tertiaryContainer = StudioMintContainer,
-    onTertiaryContainer = StudioMintOnContainer,
-    background = Color(0xFF101216),
-    onBackground = Color(0xFFE6E8EE),
-    surface = Color(0xFF101216),
-    onSurface = Color(0xFFE6E8EE),
-    surfaceVariant = Color(0xFF232833),
-    onSurfaceVariant = Color(0xFFB8C0CE),
-    surfaceTint = StudioAmberPrimary,
-    inverseSurface = Color(0xFFE6E8EE),
-    inverseOnSurface = Color(0xFF181B22),
-    inversePrimary = Color(0xFF8A5100),
+    primary = StudioBluePrimary,
+    onPrimary = StudioBlueOnPrimary,
+    primaryContainer = StudioBlueContainer,
+    onPrimaryContainer = StudioBlueOnContainer,
+    secondary = StudioOrangeSecondary,
+    onSecondary = StudioOrangeOnSecondary,
+    secondaryContainer = StudioOrangeContainer,
+    onSecondaryContainer = StudioOrangeOnContainer,
+    tertiary = StudioTealTertiary,
+    onTertiary = StudioTealOnTertiary,
+    tertiaryContainer = StudioTealContainer,
+    onTertiaryContainer = StudioTealOnContainer,
+    background = Color(0xFF1D1F23),
+    onBackground = Color(0xFFE6E8EC),
+    surface = Color(0xFF1D1F23),
+    onSurface = Color(0xFFE6E8EC),
+    surfaceVariant = Color(0xFF2C3037),
+    onSurfaceVariant = Color(0xFFB3B9C4),
+    surfaceTint = StudioBluePrimary,
+    inverseSurface = Color(0xFFE6E8EC),
+    inverseOnSurface = Color(0xFF1D1F23),
+    inversePrimary = Color(0xFF2D5BB8),
     error = StudioError,
     onError = StudioOnError,
     errorContainer = StudioErrorContainer,
     onErrorContainer = StudioOnErrorContainer,
-    outline = Color(0xFF495264),
-    outlineVariant = Color(0xFF2C3240),
+    outline = Color(0xFF525864),
+    outlineVariant = Color(0xFF343841),
     scrim = Color(0xFF000000),
-    surfaceBright = Color(0xFF2C323F),
-    surfaceDim = Color(0xFF0C0E12),
-    surfaceContainerLowest = Color(0xFF0A0C0F),
-    surfaceContainerLow = Color(0xFF15181F),
-    surfaceContainer = Color(0xFF1B1F28),
-    surfaceContainerHigh = Color(0xFF222733),
-    surfaceContainerHighest = Color(0xFF2A303E)
+    surfaceBright = Color(0xFF353942),
+    surfaceDim = Color(0xFF181A1E),
+    surfaceContainerLowest = Color(0xFF282A2E),
+    surfaceContainerLow = Color(0xFF22252A),
+    surfaceContainer = Color(0xFF282B31),
+    surfaceContainerHigh = Color(0xFF30343B),
+    surfaceContainerHighest = Color(0xFF393E47)
 )
 
 val AmoledDarkColorScheme: ColorScheme = darkColorScheme(
-    primary = Color(0xFFFFBE5C),
-    onPrimary = Color(0xFF261300),
-    primaryContainer = Color(0xFF3E2300),
-    onPrimaryContainer = Color(0xFFFFE0B8),
-    secondary = Color(0xFF66EAEE),
-    onSecondary = Color(0xFF003236),
-    secondaryContainer = Color(0xFF00474C),
-    onSecondaryContainer = Color(0xFFB3F7FA),
-    tertiary = Color(0xFF94E2BE),
-    onTertiary = Color(0xFF003322),
-    tertiaryContainer = Color(0xFF004B34),
-    onTertiaryContainer = Color(0xFFC0F8DC),
+    primary = Color(0xFF689BFF),
+    onPrimary = Color(0xFF081428),
+    primaryContainer = Color(0xFF1E335A),
+    onPrimaryContainer = Color(0xFFDCE8FF),
+    secondary = Color(0xFFFFA254),
+    onSecondary = Color(0xFF291200),
+    secondaryContainer = Color(0xFF472406),
+    onSecondaryContainer = Color(0xFFFFE1C9),
+    tertiary = Color(0xFF6AD4B4),
+    onTertiary = Color(0xFF002B1F),
+    tertiaryContainer = Color(0xFF124234),
+    onTertiaryContainer = Color(0xFFC9F7E8),
     background = Color(0xFF000000),
     onBackground = Color(0xFFF0F2F7),
     surface = Color(0xFF000000),
     onSurface = Color(0xFFF0F2F7),
     surfaceVariant = Color(0xFF161920),
     onSurfaceVariant = Color(0xFFB2BAC8),
-    surfaceTint = Color(0xFFFFBE5C),
+    surfaceTint = Color(0xFF689BFF),
     inverseSurface = Color(0xFFF0F2F7),
     inverseOnSurface = Color(0xFF0A0B0E),
-    inversePrimary = Color(0xFF8A5100),
+    inversePrimary = Color(0xFF2D5BB8),
     error = StudioError,
     onError = StudioOnError,
     errorContainer = StudioErrorContainer,
@@ -110,7 +109,7 @@ val AmoledDarkColorScheme: ColorScheme = darkColorScheme(
     scrim = Color(0xFF000000),
     surfaceBright = Color(0xFF1F242F),
     surfaceDim = Color(0xFF000000),
-    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLowest = Color(0xFF0E1014),
     surfaceContainerLow = Color(0xFF080A0D),
     surfaceContainer = Color(0xFF101319),
     surfaceContainerHigh = Color(0xFF171B24),
@@ -214,7 +213,7 @@ val RoModelShapes: Shapes = Shapes(
 
 @Composable
 fun RoModelTheme(
-    preset: ThemePreset = ThemePreset.DYNAMIC_MATERIAL_YOU,
+    preset: ThemePreset = ThemePreset.STUDIO_DARK,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current

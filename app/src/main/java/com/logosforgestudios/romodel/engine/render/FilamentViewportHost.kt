@@ -576,7 +576,14 @@ private class FilamentSession private constructor(
     private val activeLightEntities = ArrayList<Int>()
     private var currentIndirectLight: IndirectLight? = null
     private var currentSkybox: Skybox? = null
-    private val envCubemapCache = HashMap<EnvironmentPreset, Texture>()
+    private data class EnvCubemapKey(
+        val preset: EnvironmentPreset,
+        val bgHash: Int,
+        val hemiHash: Int
+    )
+
+    private val envCubemapCache = LinkedHashMap<EnvCubemapKey, Texture>()
+    private var currentSolidSkybox: Skybox? = null
     private var currentColorGrading: ColorGrading? = null
 
     var lastStructureSignature: Int = 0
@@ -924,18 +931,31 @@ private class FilamentSession private constructor(
             )
 
 
-            val cubemap = envCubemapCache.getOrPut(effectivePreset) {
-                buildStudioCubemapTexture(
+            val cacheKey = EnvCubemapKey(
+                preset = effectivePreset,
+                bgHash = scene.backgroundColor.contentHashCode(),
+                hemiHash = (mixSkyR.toBits() * 31 + mixSkyG.toBits()) * 31 + mixSkyB.toBits()
+            )
+            val cubemap = envCubemapCache[cacheKey] ?: run {
+                if (envCubemapCache.size >= 6) {
+                    val oldestKey = envCubemapCache.keys.first()
+                    envCubemapCache.remove(oldestKey)?.let { oldTex ->
+                        runCatching { engine.destroyTexture(oldTex) }
+                    }
+                }
+                val created = buildStudioCubemapTexture(
                     engine = engine,
                     preset = effectivePreset,
                     skyRgb = floatArrayOf(mixSkyR, mixSkyG, mixSkyB),
                     groundRgb = groundRgb,
                     bgRgb = scene.backgroundColor
                 )
+                envCubemapCache[cacheKey] = created
+                created
             }
 
             val iblIntensity = if (isSolid) {
-                42_000f
+                40_000f
             } else {
                 (28_000f * scene.postProcess.ambientIntensity.coerceAtLeast(0.05f)) +
                     (hemiWeight * 10_000f)
@@ -949,11 +969,26 @@ private class FilamentSession private constructor(
             currentIndirectLight?.let { old -> engine.destroyIndirectLight(old) }
             currentIndirectLight = newIbl
 
+            val bgR = srgbToLinear(scene.backgroundColor.getOrElse(0) { 0.157f }.coerceIn(0f, 1f))
+            val bgG = srgbToLinear(scene.backgroundColor.getOrElse(1) { 0.165f }.coerceIn(0f, 1f))
+            val bgB = srgbToLinear(scene.backgroundColor.getOrElse(2) { 0.180f }.coerceIn(0f, 1f))
+
+            val clearOpts = filamentRenderer.clearOptions
+            clearOpts.clear = true
+            clearOpts.clearColor = floatArrayOf(bgR, bgG, bgB, 1f)
+            filamentRenderer.clearOptions = clearOpts
+
+            val newSolidSkybox = Skybox.Builder()
+                .color(bgR, bgG, bgB, 1f)
+                .build(engine)
+            currentSolidSkybox?.let { old -> engine.destroySkybox(old) }
+            currentSolidSkybox = newSolidSkybox
+
             val newSkybox = Skybox.Builder()
                 .environment(cubemap)
-                .intensity(if (isSolid) 35_000f else 22_000f)
+                .intensity(if (isSolid) 26_000f else 18_000f)
                 .build(engine)
-            filamentScene.skybox = if (scene.postProcess.showSkybox) newSkybox else null
+            filamentScene.skybox = if (scene.postProcess.showSkybox) newSkybox else newSolidSkybox
             currentSkybox?.let { old -> engine.destroySkybox(old) }
             currentSkybox = newSkybox
         }.onFailure { err ->
@@ -1005,7 +1040,7 @@ private class FilamentSession private constructor(
             view.isPostProcessingEnabled = if (isSolid || isMatCap) true else pp.enabled
 
 
-            filamentScene.skybox = if (pp.showSkybox) currentSkybox else null
+            filamentScene.skybox = if (pp.showSkybox) currentSkybox else currentSolidSkybox
 
 
             val toneMapper: ToneMapper = when {
@@ -1217,6 +1252,8 @@ private class FilamentSession private constructor(
             currentIndirectLight?.let { engine.destroyIndirectLight(it) }
             currentIndirectLight = null
             currentSkybox?.let { engine.destroySkybox(it) }
+            currentSolidSkybox?.let { engine.destroySkybox(it) }
+            currentSolidSkybox = null
             currentSkybox = null
             for (tex in envCubemapCache.values) {
                 engine.destroyTexture(tex)
@@ -1335,6 +1372,11 @@ private class FilamentSession private constructor(
         else -> Triple(-u, -v, -1f)
     }
 
+
+    private fun srgbToLinear(c: Float): Float {
+        return if (c <= 0.04045f) c / 12.92f else Math.pow(((c + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+    }
+
     private fun computeStructureSignature(scene: StudioScene, showGrid: Boolean): Int {
         var h = if (showGrid) 1009 else 37
         h = h * 31 + scene.nodes.size
@@ -1349,12 +1391,7 @@ private class FilamentSession private constructor(
                 if (mesh != null) {
                     h = h * 31 + mesh.vertices.size
                     h = h * 31 + mesh.indices.size
-                    val step = max(1, mesh.vertices.size / 16)
-                    var i = 0
-                    while (i < mesh.vertices.size) {
-                        h = h * 31 + mesh.vertices[i].toBits()
-                        i += step
-                    }
+                    h = h * 31 + mesh.vertices.contentHashCode()
                 }
             }
         }
