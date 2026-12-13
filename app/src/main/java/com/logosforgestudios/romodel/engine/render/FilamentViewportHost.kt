@@ -55,6 +55,7 @@ import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Utils
+import com.logosforgestudios.romodel.engine.io.CrashLogger
 import com.logosforgestudios.romodel.engine.io.ModelExchange
 import com.logosforgestudios.romodel.engine.math.Mat4
 import com.logosforgestudios.romodel.engine.math.Vec3
@@ -166,6 +167,7 @@ fun FilamentViewportHost(
             FilamentSession.create(context, settings.renderEngine)
         }.onFailure { err ->
             Log.e(FILAMENT_TAG, "Filament Engine.create() failed", err)
+            CrashLogger.recordError(context, "Filament Engine.create() failed", err)
         }.getOrNull()
     }
 
@@ -198,6 +200,7 @@ fun FilamentViewportHost(
         var lastFpsTimestampNs = System.nanoTime()
         var lastRenderedFrameNs = 0L
         var isRunning = true
+        var vulkanHealthMarked = false
 
         var lastCamHash = 0
         var hasLastCamSnapshot = false
@@ -253,6 +256,7 @@ fun FilamentViewportHost(
                     displayHelper.attach(session.filamentRenderer, surfaceView.display)
                 }.onFailure { err ->
                     Log.e(FILAMENT_TAG, "Failed creating Filament SwapChain", err)
+                    CrashLogger.recordError(context, "Failed creating Filament SwapChain", err)
                     initFailed = true
                 }
             }
@@ -352,6 +356,11 @@ fun FilamentViewportHost(
                     if (session.filamentRenderer.beginFrame(sc, frameTimeNanos)) {
                         session.filamentRenderer.render(session.view)
                         session.filamentRenderer.endFrame()
+
+                        if (!vulkanHealthMarked) {
+                            vulkanHealthMarked = true
+                            VulkanSafetyGuard.markVulkanHealthy(context)
+                        }
 
                         frameCount++
                         val elapsedNs = frameTimeNanos - lastFpsTimestampNs
@@ -600,21 +609,21 @@ private class FilamentSession private constructor(
     companion object {
         fun create(context: Context, renderEngine: RenderEngine): FilamentSession {
             val engine = when (renderEngine) {
-                RenderEngine.FILAMENT_VULKAN -> {
-                    runCatching { Engine.create(Engine.Backend.VULKAN) }
-                        .getOrElse { err ->
-                            Log.w(FILAMENT_TAG, "Vulkan backend unavailable, falling back to OpenGL ES", err)
-                            Engine.create(Engine.Backend.OPENGL)
-                        }
+                RenderEngine.FILAMENT_VULKAN, RenderEngine.FILAMENT_AUTO -> {
+                    if (VulkanSafetyGuard.shouldAllowVulkan(context)) {
+                        VulkanSafetyGuard.beginVulkanInit(context)
+                        runCatching { Engine.create(Engine.Backend.VULKAN) }
+                            .onFailure { err ->
+                                Log.w(FILAMENT_TAG, "Vulkan backend unavailable, falling back to OpenGL ES", err)
+                                VulkanSafetyGuard.markVulkanFailed(context, err)
+                            }
+                            .getOrElse { Engine.create(Engine.Backend.OPENGL) }
+                    } else {
+                        Log.i(FILAMENT_TAG, "Vulkan guarded/blacklisted on this device; using OpenGL ES backend")
+                        Engine.create(Engine.Backend.OPENGL)
+                    }
                 }
                 RenderEngine.FILAMENT_OPENGL -> Engine.create(Engine.Backend.OPENGL)
-                RenderEngine.FILAMENT_AUTO -> {
-                    runCatching { Engine.create(Engine.Backend.VULKAN) }
-                        .getOrElse { err ->
-                            Log.i(FILAMENT_TAG, "Vulkan unavailable (${err.message}); using OpenGL ES backend")
-                            Engine.create(Engine.Backend.OPENGL)
-                        }
-                }
             }
 
             val filamentRenderer = engine.createRenderer()
@@ -1934,4 +1943,3 @@ private fun DrawScope.drawArrowhead(start: Offset, tip: Offset, color: Color, pa
     path.close()
     drawPath(path = path, color = color)
 }
-
