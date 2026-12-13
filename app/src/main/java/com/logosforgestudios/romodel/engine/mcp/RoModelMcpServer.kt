@@ -334,9 +334,11 @@ class RoModelMcpServer(
             val pingJob = scope?.launch {
                 while (isActive && isRelayConnected) {
                     delay(20_000L)
-                    runCatching {
+                    try {
                         sendWsTextFrame(out, """{"type":"ping"}""")
-                    }.onFailure { break }
+                    } catch (_: Throwable) {
+                        break
+                    }
                 }
             }
 
