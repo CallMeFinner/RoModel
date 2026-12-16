@@ -7,6 +7,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import android.content.Intent
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -117,6 +120,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -997,17 +1003,32 @@ fun InspectorPanel(
                         }
                     )
                 }
+                IconButton(
+                    onClick = { viewModel.setInspectorExpanded(false) },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close Properties",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-            // Single Vertically Scrollable Column of Collapsible Accordion Boxes
-            Column(
+            val inspectorScrollState = rememberScrollState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(8.dp),
+            ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(inspectorScrollState)
+                    .padding(start = 8.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 when {
@@ -1310,6 +1331,15 @@ fun InspectorPanel(
                     }
                 }
             }
+            InspectorScrollbar(
+                scrollState = inspectorScrollState,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(end = 3.dp, top = 8.dp, bottom = 8.dp)
+                    .width(4.dp)
+            )
+            }
         }
     }
 
@@ -1339,6 +1369,35 @@ fun InspectorPanel(
                 viewModel.reparentNode(target.id, newParentId)
                 reparentingNode = null
             }
+        )
+    }
+}
+
+@Composable
+private fun InspectorScrollbar(
+    scrollState: ScrollState,
+    modifier: Modifier = Modifier
+) {
+    val thumbColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    val trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
+    Canvas(modifier = modifier) {
+        val maxScroll = scrollState.maxValue
+        if (maxScroll <= 0 || size.height <= 0f) return@Canvas
+        val viewportFraction = (size.height / (size.height + maxScroll)).coerceIn(0.08f, 1f)
+        val thumbHeight = size.height * viewportFraction
+        val thumbTravel = size.height - thumbHeight
+        val thumbTop = thumbTravel * (scrollState.value.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
+        drawRoundRect(
+            color = trackColor,
+            topLeft = Offset.Zero,
+            size = size,
+            cornerRadius = CornerRadius(size.width / 2f, size.width / 2f)
+        )
+        drawRoundRect(
+            color = thumbColor,
+            topLeft = Offset(0f, thumbTop),
+            size = Size(size.width, thumbHeight),
+            cornerRadius = CornerRadius(size.width / 2f, size.width / 2f)
         )
     }
 }

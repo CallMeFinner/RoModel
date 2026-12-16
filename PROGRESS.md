@@ -48,3 +48,11 @@
 - Existing sculpt already had 8 brushes (Draw/Clay/Grab/Inflate/Pinch/Smooth/Crease/Flatten), falloff curves, invert, XYZ symmetry, radius/strength sliders, subdivide, one undo per stroke, 12ms coalescing.
 - Added: dedicated **Sculpt** button under Part Tools in the viewport HUD (48dp, toggle, opens Sculpt Studio on wide screens); phone action bar now has brush cycle, Size -/+, Strength -/+, Steady toggle (scrollable); stroke dab interpolation (spacing 0.25x radius, capped 24/12/6 dabs by vertex count) so fast strokes do not gap, with per-dab strength scaling except Grab; Steady Stroke stabilization (default on); mirror symmetry now around mesh bounds center instead of local origin, so separated parts mirror correctly.
 - **Verification:** `UNVERIFIED` - `SculptToolsTest` unit tests added (dabs, stabilization, falloff, dab strength, bounds-center symmetry, mask preservation) but build/tests not run (no JDK/SDK/`gradlew` in the authoring environment); on-device feel/FPS `UNVERIFIED`.
+- Compact HUD fix from phone screenshot: Part/Sculpt buttons are now a single 36dp row beside the mode pill (Part label shortened, min 64dp wide, 16dp icon, labelSmall) instead of stacked 48dp x 116dp pills crowding the FPS chip and viewport. UNVERIFIED on device.
+
+## Inspector Scroll Fix (feature/scalp-tools, UNVERIFIED)
+
+- Removed `consumeSurfaceTouches()` from Hierarchy/Inspector side panels (Row siblings, not viewport overlays) so panel scroll/slider gestures no longer compete with an ancestor consuming every pointer change.
+- FPS state isolation: panels receive `panelState` with `renderFps` zeroed, so render-FPS updates no longer recompose the whole inspector; `setRenderFps` threshold raised to 2.
+- Inspector gains a visible scrollbar thumb (draw-phase only, no recomposition per scroll frame), right scroll gutter, extra bottom padding, and a Close button in the Properties header.
+- Verification: static only (diff --check, brace balance, zero added comments). Build/device UNVERIFIED.

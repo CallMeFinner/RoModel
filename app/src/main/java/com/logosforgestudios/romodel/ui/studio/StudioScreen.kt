@@ -152,6 +152,7 @@ fun StudioScreen(
     onBackToHub: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
+    val panelState = remember(state) { state.copy(renderFps = 0) }
     val renderer = remember { ViewportRenderer() }
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
@@ -334,14 +335,13 @@ fun StudioScreen(
                         Surface(
                             modifier = Modifier
                                 .width(hierarchyWidth)
-                                .fillMaxHeight()
-                                .consumeSurfaceTouches(),
+                                .fillMaxHeight(),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             tonalElevation = 1.dp
                         ) {
                             Row(modifier = Modifier.fillMaxSize()) {
                                 HierarchyExplorerPanel(
-                                    state = state,
+                                    state = panelState,
                                     viewModel = viewModel,
                                     modifier = Modifier
                                         .weight(1f)
@@ -423,16 +423,14 @@ fun StudioScreen(
                                             onSelectMode = { viewModel.setInteractionMode(it) }
                                         )
 
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            PartToolsButton(
-                                                active = state.interactionMode == InteractionMode.SCALP,
-                                                onClick = { viewModel.togglePartTools(openInspector = totalWidth >= 760.dp) }
-                                            )
-                                            SculptToolsButton(
-                                                active = state.interactionMode == InteractionMode.SCULPT,
-                                                onClick = { viewModel.toggleSculptTools(openInspector = totalWidth >= 760.dp) }
-                                            )
-                                        }
+                                        PartToolsButton(
+                                            active = state.interactionMode == InteractionMode.SCALP,
+                                            onClick = { viewModel.togglePartTools(openInspector = totalWidth >= 760.dp) }
+                                        )
+                                        SculptToolsButton(
+                                            active = state.interactionMode == InteractionMode.SCULPT,
+                                            onClick = { viewModel.toggleSculptTools(openInspector = totalWidth >= 760.dp) }
+                                        )
 
                                         if (settings.showStatsOverlay && !compactHud) {
                                             ViewportStatsChip(
@@ -636,8 +634,7 @@ fun StudioScreen(
                         Surface(
                             modifier = Modifier
                                 .width(inspectorWidth)
-                                .fillMaxHeight()
-                                .consumeSurfaceTouches(),
+                                .fillMaxHeight(),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             tonalElevation = 1.dp
                         ) {
@@ -646,7 +643,7 @@ fun StudioScreen(
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                                 )
                                 InspectorPanel(
-                                    state = state,
+                                    state = panelState,
                                     viewModel = viewModel,
                                     modifier = Modifier
                                         .weight(1f)
@@ -1635,7 +1632,7 @@ private fun PartToolsButton(
     active: Boolean,
     onClick: () -> Unit
 ) {
-    StudioModeButton(active = active, label = "Part Tools", icon = Icons.Rounded.ContentCut, onClick = onClick)
+    StudioModeButton(active = active, label = "Part", icon = Icons.Rounded.ContentCut, onClick = onClick)
 }
 
 @Composable
@@ -1655,7 +1652,7 @@ private fun StudioModeButton(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = if (active) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
@@ -1666,11 +1663,11 @@ private fun StudioModeButton(
             if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
         ),
         modifier = Modifier
-            .height(48.dp)
-            .widthIn(min = 116.dp)
+            .height(36.dp)
+            .widthIn(min = 64.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -1678,13 +1675,13 @@ private fun StudioModeButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
             )
