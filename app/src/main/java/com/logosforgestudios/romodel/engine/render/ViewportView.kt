@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -327,6 +328,16 @@ fun ViewportView(
     val currentOnSculptStroke by rememberUpdatedState(onSculptStroke)
     val currentOnSculptStrokeEnd by rememberUpdatedState(onSculptStrokeEnd)
     val currentOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
+
+    // Filament draws the viewport, but picking and gizmo dragging read this state
+    // from ViewportRenderer, so keep it in step with the UI.
+    SideEffect {
+        renderer.updateScene(scene)
+        renderer.selectedNodeId = selectedNodeId
+        renderer.interactionMode = interactionMode
+        renderer.gizmoTool = gizmoTool
+        renderer.gizmoSensitivity = settings.gizmoSensitivity
+    }
 
     val touchSlop = remember(context) {
         ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(10f)
