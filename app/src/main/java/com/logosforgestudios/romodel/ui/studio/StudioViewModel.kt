@@ -1178,7 +1178,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val base = gizmoDragStartTransform ?: current
         val nextTransform = when (state.gizmoTool) {
             GizmoTool.MOVE -> {
-                val step = delta.coerceIn(-0.4f, 0.4f)
+                val step = delta.coerceIn(-1.2f, 1.2f)
                 gizmoAccumDelta += step
                 val gridStep = state.gridStep.coerceAtLeast(0.05f)
                 val effective = if (state.snapToGrid) {
@@ -1190,7 +1190,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 base.copy(position = base.position + offset)
             }
             GizmoTool.ROTATE -> {
-                val angleDelta = delta.coerceIn(-12f, 12f)
+                val angleDelta = delta.coerceIn(-36f, 36f)
                 gizmoAccumDelta += angleDelta
                 val snapDeg = state.angleSnapDeg.coerceAtLeast(1f)
                 val effective = if (state.snapToGrid) {

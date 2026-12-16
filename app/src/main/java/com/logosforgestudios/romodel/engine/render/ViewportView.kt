@@ -61,6 +61,10 @@ class ViewportPointerEngine(
     private val actions: ViewportPointerActions,
     private val touchSlop: Float = 12f
 ) {
+    companion object {
+        const val GIZMO_FLUSH_INTERVAL_MS = 12L
+    }
+
     enum class GestureMode {
         NONE,
         ORBIT,
@@ -87,11 +91,17 @@ class ViewportPointerEngine(
     private var lastMidX = 0f
     private var lastMidY = 0f
     private var lastSpan = 0f
+    private var pendingGizmoDelta = 0f
+    private var pendingGizmoAxis = -1
+    private var pendingGizmoTool: GizmoTool = GizmoTool.MOVE
+    private var lastGizmoFlushMs = -1000L
+    private var lastEventTimeMs = 0L
 
     val ownedPointerCount: Int
         get() = ownedPointers.size
 
     fun processEvent(samples: List<ViewportPointerSample>, eventTimeMs: Long): Set<Long> {
+        lastEventTimeMs = eventTimeMs
         val consumedIds = HashSet<Long>()
         val prevCount = ownedPointers.size
         var endedPrimaryTapPos: Offset? = null
@@ -154,6 +164,9 @@ class ViewportPointerEngine(
                 if (hitAxis != -1) {
                     mode = GestureMode.GIZMO_DRAG
                     activeGizmoAxis = hitAxis
+                    pendingGizmoDelta = 0f
+                    pendingGizmoAxis = -1
+                    lastGizmoFlushMs = eventTimeMs - GIZMO_FLUSH_INTERVAL_MS
                     actions.setActiveGizmoAxis(hitAxis)
                     movedBeyondSlop = true
                     return consumedIds
@@ -242,7 +255,15 @@ class ViewportPointerEngine(
                             actions.computeAxisDragDelta(activeGizmoAxis, dx, dy)
                         }
                         if (abs(delta) > 1e-5f) {
-                            actions.onGizmoDrag(activeGizmoAxis, delta, tool)
+                            if (pendingGizmoAxis != activeGizmoAxis || pendingGizmoTool != tool) {
+                                flushPendingGizmoDrag(eventTimeMs)
+                                pendingGizmoAxis = activeGizmoAxis
+                                pendingGizmoTool = tool
+                            }
+                            pendingGizmoDelta += delta
+                            if (eventTimeMs - lastGizmoFlushMs >= GIZMO_FLUSH_INTERVAL_MS) {
+                                flushPendingGizmoDrag(eventTimeMs)
+                            }
                         }
                     }
                 }
@@ -285,8 +306,18 @@ class ViewportPointerEngine(
         movedBeyondSlop = false
     }
 
+    private fun flushPendingGizmoDrag(eventTimeMs: Long) {
+        if (pendingGizmoAxis in 0..2 && abs(pendingGizmoDelta) > 1e-5f) {
+            actions.onGizmoDrag(pendingGizmoAxis, pendingGizmoDelta, pendingGizmoTool)
+        }
+        pendingGizmoDelta = 0f
+        pendingGizmoAxis = -1
+        lastGizmoFlushMs = eventTimeMs
+    }
+
     private fun finishSingleFingerActionIfNeeded() {
         if (mode == GestureMode.GIZMO_DRAG) {
+            flushPendingGizmoDrag(lastEventTimeMs)
             actions.setActiveGizmoAxis(-1)
             activeGizmoAxis = -1
             actions.onGizmoDragEnd()
@@ -329,8 +360,6 @@ fun ViewportView(
     val currentOnSculptStrokeEnd by rememberUpdatedState(onSculptStrokeEnd)
     val currentOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
 
-    // Filament draws the viewport, but picking and gizmo dragging read this state
-    // from ViewportRenderer, so keep it in step with the UI.
     SideEffect {
         renderer.updateScene(scene)
         renderer.selectedNodeId = selectedNodeId

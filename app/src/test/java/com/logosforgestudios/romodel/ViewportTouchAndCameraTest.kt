@@ -25,6 +25,9 @@ class ViewportTouchAndCameraTest {
         var lastZoomScale = 1f
         var sculptStrokeCalls = 0
         var sculptStrokeEndCalls = 0
+        var gizmoDragCalls = 0
+        var gizmoDragDeltaSum = 0f
+        var gizmoDragEndCalls = 0
         var currentSelectedNodeId: String? = null
         var currentInteractionMode: InteractionMode = InteractionMode.OBJECT
         var currentGizmoTool: GizmoTool = GizmoTool.MOVE
@@ -56,8 +59,13 @@ class ViewportTouchAndCameraTest {
         override fun onSelectNode(nodeId: String?) {
             currentSelectedNodeId = nodeId
         }
-        override fun onGizmoDrag(axis: Int, delta: Float, tool: GizmoTool) = Unit
-        override fun onGizmoDragEnd() = Unit
+        override fun onGizmoDrag(axis: Int, delta: Float, tool: GizmoTool) {
+            gizmoDragCalls++
+            gizmoDragDeltaSum += delta
+        }
+        override fun onGizmoDragEnd() {
+            gizmoDragEndCalls++
+        }
         override fun onSculptStroke(nodeId: String, worldHitPos: Vec3) {
             sculptStrokeCalls++
         }
@@ -261,5 +269,58 @@ class ViewportTouchAndCameraTest {
         )
         assertTrue(delta.y < -4.5f)
         assertTrue(delta.z < -8.0f)
+    }
+
+    @Test
+    fun gizmoDragDeltasCoalesceWithinFlushIntervalAndFlushRemainderOnRelease() {
+        val actions = FakeViewportActions().apply {
+            currentSelectedNodeId = "mesh-1"
+            pickedAxis = 0
+        }
+        val engine = ViewportPointerEngine(actions, touchSlop = 4f)
+
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 400f, 400f, pressed = true, changedToDown = true, isConsumed = false)),
+            eventTimeMs = 100L
+        )
+        assertEquals(ViewportPointerEngine.GestureMode.GIZMO_DRAG, engine.mode)
+
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 410f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 104L
+        )
+        assertEquals(1, actions.gizmoDragCalls)
+        assertEquals(0.1f, actions.gizmoDragDeltaSum, 0.0001f)
+
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 420f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 108L
+        )
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 430f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 112L
+        )
+        assertEquals(1, actions.gizmoDragCalls)
+
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 440f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 120L
+        )
+        assertEquals(2, actions.gizmoDragCalls)
+        assertEquals(0.4f, actions.gizmoDragDeltaSum, 0.0001f)
+
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 450f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 124L
+        )
+        assertEquals(2, actions.gizmoDragCalls)
+
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 450f, 400f, pressed = false, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 128L
+        )
+        assertEquals(3, actions.gizmoDragCalls)
+        assertEquals(0.5f, actions.gizmoDragDeltaSum, 0.0001f)
+        assertEquals(1, actions.gizmoDragEndCalls)
     }
 }
