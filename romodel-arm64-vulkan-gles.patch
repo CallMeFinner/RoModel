@@ -1,0 +1,43 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 04f8aa0..5ed7095 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -19,8 +19,8 @@ android {
+         versionName = "1.0.0"
+ 
+         ndk {
+-            // Universal 32-bit (armeabi-v7a) + 64-bit (arm64-v8a, x86_64) APK
+-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
++            // arm64-only build (modern Android phones)
++            abiFilters += listOf("arm64-v8a")
+         }
+ 
+         externalNativeBuild {
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 5cf1748..769f975 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -8,6 +8,12 @@
+         android:glEsVersion="0x00030000"
+         android:required="true" />
+ 
++    <!-- Vulkan is optional: the app falls back to OpenGL ES (see VulkanSafetyGuard) -->
++    <uses-feature
++        android:name="android.hardware.vulkan.version"
++        android:version="0x401000"
++        android:required="false" />
++
+     <application
+         android:name=".RoModelApp"
+         android:allowBackup="true"
+diff --git a/app/src/main/cpp/CMakeLists.txt b/app/src/main/cpp/CMakeLists.txt
+index d838a11..a1ac3cb 100644
+--- a/app/src/main/cpp/CMakeLists.txt
++++ b/app/src/main/cpp/CMakeLists.txt
+@@ -37,3 +37,6 @@ target_link_libraries(
+     ${log-lib}
+     ${android-lib}
+ )
++
++# 16 KB page-size alignment (required on newer Android devices / Google Play)
++target_link_options(romodel_native PRIVATE -Wl,-z,max-page-size=16384)
