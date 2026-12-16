@@ -129,6 +129,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.logosforgestudios.romodel.engine.math.Vec3
+import com.logosforgestudios.romodel.engine.mesh.PartPreset
 import com.logosforgestudios.romodel.engine.mesh.ScalpPaintMode
 import com.logosforgestudios.romodel.engine.scene.EnvironmentPreset
 import com.logosforgestudios.romodel.engine.scene.FilamentAoType
@@ -922,6 +923,7 @@ private fun MiniActionPill(
 // 2. UNIFIED COLLAPSIBLE RIGHT PROPERTIES PANEL (NO HORIZONTAL TAB BAR!)
 // ============================================================================
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InspectorPanel(
     state: StudioUiState,
@@ -1019,18 +1021,18 @@ fun InspectorPanel(
 
                     state.interactionMode == InteractionMode.SCALP -> {
                         CollapsibleSection(
-                            title = "Scalp Studio",
+                            title = "Part Tools",
                             icon = Icons.Rounded.Brush,
                             initiallyExpanded = true,
                             autoExpandTrigger = true
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "1. Paint Select over the scalp region. 2. Separate Scalp. 3. Paint Density where hair should grow (red = dense, blue = sparse).",
+                                    text = "Make your own model part: 1. Pick a preset (Scalp, Shirt, Armor, Hat, Mask, Shoes, Custom). 2. Paint Select over that region. 3. Set Thickness, then Separate. 4. Paint Mask where hair, scatter, or detail should go (red = strong, blue = weak).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     FilterChip(
                                         selected = state.scalpPaintMode == ScalpPaintMode.SELECT,
                                         onClick = { viewModel.setScalpPaintMode(ScalpPaintMode.SELECT) },
@@ -1039,7 +1041,7 @@ fun InspectorPanel(
                                     FilterChip(
                                         selected = state.scalpPaintMode == ScalpPaintMode.DENSITY,
                                         onClick = { viewModel.setScalpPaintMode(ScalpPaintMode.DENSITY) },
-                                        label = { Text("Density") }
+                                        label = { Text("Mask") }
                                     )
                                     FilterChip(
                                         selected = state.scalpSubtract,
@@ -1054,6 +1056,22 @@ fun InspectorPanel(
                                         )
                                     }
                                 }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    PartPreset.entries.forEach { preset ->
+                                        FilterChip(
+                                            selected = state.partPreset == preset,
+                                            onClick = { viewModel.setPartPreset(preset) },
+                                            label = { Text(preset.label) }
+                                        )
+                                    }
+                                }
+                                LabeledCompactSlider(
+                                    label = "Thickness",
+                                    value = state.partOffsetScale,
+                                    valueRange = 0f..8f,
+                                    valueText = String.format("%.1fx", state.partOffsetScale),
+                                    onValueChange = { viewModel.setPartOffsetScale(it) }
+                                )
                                 LabeledCompactSlider(
                                     label = "Brush Radius",
                                     value = state.scalpBrushRadius,
@@ -1066,7 +1084,7 @@ fun InspectorPanel(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     TextButton(onClick = { viewModel.clearScalpSelection() }) {
                                         Text("Clear")
                                     }
@@ -1074,7 +1092,7 @@ fun InspectorPanel(
                                         Text("Invert")
                                     }
                                     FilledTonalButton(onClick = { viewModel.separateScalpSelection() }) {
-                                        Text("Separate Scalp")
+                                        Text("Separate ${state.partPreset.label}")
                                     }
                                 }
                             }
@@ -1098,6 +1116,7 @@ fun InspectorPanel(
                                 symmetryY = state.sculptSymmetryY,
                                 symmetryZ = state.sculptSymmetryZ,
                                 falloff = state.sculptFalloff,
+                                stabilize = state.sculptStabilize,
                                 onSelectBrush = { viewModel.setSculptBrush(it) },
                                 onChangeRadius = { viewModel.setSculptRadius(it) },
                                 onChangeStrength = { viewModel.setSculptStrength(it) },
@@ -1106,6 +1125,7 @@ fun InspectorPanel(
                                 onToggleSymmetryY = { viewModel.setSculptSymmetry(y = it) },
                                 onToggleSymmetryZ = { viewModel.setSculptSymmetry(z = it) },
                                 onSelectFalloff = { viewModel.setSculptFalloff(it) },
+                                onToggleStabilize = { viewModel.setSculptStabilize(it) },
                                 onSubdivideForSculpt = { viewModel.subdivideSelectedForSculpt() }
                             )
                         }
@@ -3442,6 +3462,7 @@ private fun SculptSectionContent(
     symmetryY: Boolean,
     symmetryZ: Boolean,
     falloff: SculptFalloff,
+    stabilize: Boolean,
     onSelectBrush: (SculptBrush) -> Unit,
     onChangeRadius: (Float) -> Unit,
     onChangeStrength: (Float) -> Unit,
@@ -3450,6 +3471,7 @@ private fun SculptSectionContent(
     onToggleSymmetryY: (Boolean) -> Unit,
     onToggleSymmetryZ: (Boolean) -> Unit,
     onSelectFalloff: (SculptFalloff) -> Unit,
+    onToggleStabilize: (Boolean) -> Unit,
     onSubdivideForSculpt: () -> Unit
 ) {
     val mesh = selectedNode?.mesh
@@ -3533,6 +3555,12 @@ private fun SculptSectionContent(
         onCheckedChange = onToggleInvert
     )
 
+    CompactSwitchRow(
+        label = "Steady Stroke (stabilize)",
+        checked = stabilize,
+        onCheckedChange = onToggleStabilize
+    )
+
     CompactChoiceChips(
         label = "Falloff Curve",
         options = listOf(
@@ -3545,7 +3573,7 @@ private fun SculptSectionContent(
     )
 
     Text(
-        text = "Mirror Symmetry",
+        text = "Mirror Symmetry (around mesh center)",
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.primary

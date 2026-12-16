@@ -801,7 +801,8 @@ object MeshOperations {
         symmetryY: Boolean = false,
         symmetryZ: Boolean = false,
         falloff: SculptFalloff = SculptFalloff.SMOOTH,
-        dragDelta: Vec3 = Vec3.ZERO
+        dragDelta: Vec3 = Vec3.ZERO,
+        symmetryCenter: Vec3 = Vec3.ZERO
     ): MeshData {
         val vCount = mesh.vertexCount
         if (vCount == 0 || radius <= 1e-6f || abs(strength) <= 1e-6f) return mesh.deepCopy()
@@ -809,7 +810,6 @@ object MeshOperations {
         val outVerts = mesh.vertices.copyOf()
         val signedStrength = if (invert) -strength else strength
 
-        // Build mirror hit list for active symmetry axes
         val hits = ArrayList<Pair<Vec3, Vec3>>(8)
         val xSigns = if (symmetryX) floatArrayOf(1f, -1f) else floatArrayOf(1f)
         val ySigns = if (symmetryY) floatArrayOf(1f, -1f) else floatArrayOf(1f)
@@ -818,7 +818,7 @@ object MeshOperations {
             for (sy in ySigns) {
                 for (sz in zSigns) {
                     hits.add(
-                        Vec3(localHit.x * sx, localHit.y * sy, localHit.z * sz) to
+                        SculptTools.mirroredHit(localHit, symmetryCenter, sx, sy, sz) to
                             Vec3(dragDelta.x * sx, dragDelta.y * sy, dragDelta.z * sz)
                     )
                 }
@@ -855,12 +855,6 @@ object MeshOperations {
         return mesh.copy(vertices = outVerts).recomputeNormals()
     }
 
-    private fun evalSculptFalloff(t: Float, type: SculptFalloff): Float = when (type) {
-        SculptFalloff.SMOOTH -> t * t * (3f - 2f * t)
-        SculptFalloff.SHARP -> t * t * t
-        SculptFalloff.CONSTANT -> 1f
-    }
-
     private fun applySculptPass(
         mesh: MeshData,
         outVerts: FloatArray,
@@ -886,7 +880,7 @@ object MeshOperations {
             val dSq = dx * dx + dy * dy + dz * dz
             if (dSq >= rSq) continue
             val t = 1f - sqrt(dSq) / radius
-            val w = evalSculptFalloff(t, falloffType)
+            val w = SculptTools.falloff(t, falloffType)
             avgNx += mesh.normals[p] * w
             avgNy += mesh.normals[p + 1] * w
             avgNz += mesh.normals[p + 2] * w
@@ -915,7 +909,7 @@ object MeshOperations {
 
             val dist = sqrt(dSq)
             val t = 1f - dist / radius
-            val falloff = evalSculptFalloff(t, falloffType)
+            val falloff = SculptTools.falloff(t, falloffType)
             val s = falloff * strength
 
             when (brush) {
@@ -925,7 +919,6 @@ object MeshOperations {
                     outVerts[p + 2] = vz + avgNz * s
                 }
                 SculptBrush.CLAY -> {
-                    // Build up flat-topped clay layer toward offset plane
                     val targetPlane = (vx - avgPx) * avgNx + (vy - avgPy) * avgNy + (vz - avgPz) * avgNz
                     val offset = strength * 0.65f
                     val delta = (offset - targetPlane) * falloff * 0.55f

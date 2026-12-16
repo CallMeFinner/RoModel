@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -126,11 +127,13 @@ import com.logosforgestudios.romodel.engine.math.AABB
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.math.Vec4
 import com.logosforgestudios.romodel.engine.mcp.RoModelMcpServer
+import com.logosforgestudios.romodel.engine.mesh.PartPreset
 import com.logosforgestudios.romodel.engine.mesh.ScalpPaintMode
 import com.logosforgestudios.romodel.engine.render.ViewportRenderer
 import com.logosforgestudios.romodel.engine.render.ViewportView
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
+import com.logosforgestudios.romodel.engine.scene.SculptBrush
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.vfx.VfxBlendMode
@@ -154,7 +157,8 @@ fun StudioScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var showMcpDialog by remember { mutableStateOf(false) }
     var showVfxDialog by remember { mutableStateOf(false) }
-    var showHierarchy by remember { mutableStateOf(true) }
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 600
+    var showHierarchy by remember { mutableStateOf(!compactWidth) }
     var showJoystick by remember { mutableStateOf(true) }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -167,6 +171,10 @@ fun StudioScreen(
 
     LaunchedEffect(settings) {
         viewModel.applySettings(settings)
+    }
+
+    LaunchedEffect(Unit) {
+        if (compactWidth) viewModel.setInspectorExpanded(false)
     }
 
 
@@ -415,7 +423,18 @@ fun StudioScreen(
                                             onSelectMode = { viewModel.setInteractionMode(it) }
                                         )
 
-                                        if (settings.showStatsOverlay) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            PartToolsButton(
+                                                active = state.interactionMode == InteractionMode.SCALP,
+                                                onClick = { viewModel.togglePartTools(openInspector = totalWidth >= 760.dp) }
+                                            )
+                                            SculptToolsButton(
+                                                active = state.interactionMode == InteractionMode.SCULPT,
+                                                onClick = { viewModel.toggleSculptTools(openInspector = totalWidth >= 760.dp) }
+                                            )
+                                        }
+
+                                        if (settings.showStatsOverlay && !compactHud) {
                                             ViewportStatsChip(
                                                 fps = state.renderFps,
                                                 vertexCount = sceneStats.first,
@@ -513,6 +532,13 @@ fun StudioScreen(
                                                 blur = state.scalpBlur,
                                                 brushRadius = state.scalpBrushRadius,
                                                 selectedFaceCount = state.scalpSelectedFaces.size,
+                                                partPreset = state.partPreset,
+                                                partOffsetScale = state.partOffsetScale,
+                                                onCyclePartPreset = {
+                                                    val presets = PartPreset.entries
+                                                    viewModel.setPartPreset(presets[(state.partPreset.ordinal + 1) % presets.size])
+                                                },
+                                                onPartOffsetScaleChange = { viewModel.setPartOffsetScale(it) },
                                                 onSelectPaintMode = { viewModel.setScalpPaintMode(it) },
                                                 onToggleSubtract = { viewModel.setScalpSubtract(!state.scalpSubtract) },
                                                 onToggleBlur = { viewModel.setScalpBlur(!state.scalpBlur) },
@@ -523,11 +549,22 @@ fun StudioScreen(
                                             )
                                         } else if (state.interactionMode == InteractionMode.SCULPT) {
                                             SculptQuickActionBar(
+                                                brush = state.sculptBrush,
+                                                brushRadius = state.sculptRadius,
+                                                brushStrength = state.sculptStrength,
                                                 invert = state.sculptInvert,
                                                 symmetryX = state.sculptSymmetryX,
+                                                stabilize = state.sculptStabilize,
+                                                onCycleBrush = {
+                                                    val brushes = SculptBrush.entries
+                                                    viewModel.setSculptBrush(brushes[(state.sculptBrush.ordinal + 1) % brushes.size])
+                                                },
+                                                onBrushRadiusChange = { viewModel.setSculptRadius(it) },
+                                                onBrushStrengthChange = { viewModel.setSculptStrength(it) },
                                                 onSubdivide = { viewModel.subdivideSelectedForSculpt() },
                                                 onToggleInvert = { viewModel.setSculptInvert(!state.sculptInvert) },
                                                 onToggleSymmetryX = { viewModel.setSculptSymmetry(x = !state.sculptSymmetryX) },
+                                                onToggleStabilize = { viewModel.setSculptStabilize(!state.sculptStabilize) },
                                                 onUndo = { viewModel.undo() },
                                                 onShowTooltip = { viewModel.showTooltip(it) }
                                             )
@@ -1594,6 +1631,68 @@ private fun ShadingSegmentedIcons(
 }
 
 @Composable
+private fun PartToolsButton(
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    StudioModeButton(active = active, label = "Part Tools", icon = Icons.Rounded.ContentCut, onClick = onClick)
+}
+
+@Composable
+private fun SculptToolsButton(
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    StudioModeButton(active = active, label = "Sculpt", icon = Icons.Rounded.Brush, onClick = onClick)
+}
+
+@Composable
+private fun StudioModeButton(
+    active: Boolean,
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (active) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
+        ),
+        modifier = Modifier
+            .height(48.dp)
+            .widthIn(min = 116.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
 private fun ModeSelectorPill(
     mode: InteractionMode,
     onSelectMode: (InteractionMode) -> Unit
@@ -1606,7 +1705,7 @@ private fun ModeSelectorPill(
         InteractionMode.EDIT_EDGE,
         InteractionMode.EDIT_FACE -> "Edit" to Icons.Rounded.Edit
         InteractionMode.SCULPT -> "Sculpt" to Icons.Rounded.Brush
-        InteractionMode.SCALP -> "Scalp" to Icons.Rounded.ContentCut
+        InteractionMode.SCALP -> "Part" to Icons.Rounded.ContentCut
         InteractionMode.POSE -> "Pose" to Icons.Rounded.AccessibilityNew
     }
 
@@ -1647,7 +1746,7 @@ private fun ModeSelectorPill(
             Triple(InteractionMode.OBJECT, "Object Mode", "Select, move, rotate, scale, and arrange scene objects"),
             Triple(InteractionMode.EDIT_FACE, "Edit Mode", "Modify vertices, edges, and faces with extrude, bevel, and subdivide"),
             Triple(InteractionMode.SCULPT, "Sculpt Mode", "Sculpt meshes organically with Draw, Clay, Grab, Inflate, Pinch, Smooth & Symmetry"),
-            Triple(InteractionMode.SCALP, "Scalp Mode", "Paint a scalp region, separate it into a scalp object, and paint hair density"),
+            Triple(InteractionMode.SCALP, "Part Mode", "Paint any region, separate it into your own part (scalp, shirt, armor, hat, mask, shoes), and paint a mask"),
             Triple(InteractionMode.POSE, "Pose Mode", "Animate and pose skeletal rigs and bones")
         )
         val icons = listOf(
@@ -2137,6 +2236,10 @@ private fun ScalpQuickActionBar(
     blur: Boolean,
     brushRadius: Float,
     selectedFaceCount: Int,
+    partPreset: PartPreset,
+    partOffsetScale: Float,
+    onCyclePartPreset: () -> Unit,
+    onPartOffsetScaleChange: (Float) -> Unit,
     onSelectPaintMode: (ScalpPaintMode) -> Unit,
     onToggleSubtract: () -> Unit,
     onToggleBlur: () -> Unit,
@@ -2163,18 +2266,32 @@ private fun ScalpQuickActionBar(
                     Text("Select", style = MaterialTheme.typography.labelMedium)
                 }
                 TextButton(onClick = { onSelectPaintMode(ScalpPaintMode.DENSITY) }) {
-                    Text("Density", style = MaterialTheme.typography.labelMedium)
+                    Text("Mask", style = MaterialTheme.typography.labelMedium)
                 }
             } else {
                 TextButton(onClick = { onSelectPaintMode(ScalpPaintMode.SELECT) }) {
                     Text("Select", style = MaterialTheme.typography.labelMedium)
                 }
                 FilledTonalButton(onClick = { onSelectPaintMode(ScalpPaintMode.DENSITY) }) {
-                    Text("Density", style = MaterialTheme.typography.labelMedium)
+                    Text("Mask", style = MaterialTheme.typography.labelMedium)
                 }
             }
             TextButton(onClick = onToggleSubtract) {
                 Text(if (subtract) "Subtract" else "Add", style = MaterialTheme.typography.labelMedium)
+            }
+            TextButton(onClick = onCyclePartPreset) {
+                Text(partPreset.label, style = MaterialTheme.typography.labelMedium)
+            }
+            TextButton(onClick = { onPartOffsetScaleChange(partOffsetScale - 0.5f) }) {
+                Text("Thick -", style = MaterialTheme.typography.labelMedium)
+            }
+            Text(
+                text = String.format("%.1fx", partOffsetScale),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = { onPartOffsetScaleChange(partOffsetScale + 0.5f) }) {
+                Text("Thick +", style = MaterialTheme.typography.labelMedium)
             }
             if (paintMode == ScalpPaintMode.DENSITY) {
                 TextButton(onClick = onToggleBlur) {
@@ -2205,7 +2322,7 @@ private fun ScalpQuickActionBar(
                     Text("Invert", style = MaterialTheme.typography.labelMedium)
                 }
                 FilledTonalButton(onClick = onSeparate) {
-                    Text("Separate Scalp", style = MaterialTheme.typography.labelMedium)
+                    Text("Separate ${partPreset.label}", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -2214,11 +2331,19 @@ private fun ScalpQuickActionBar(
 
 @Composable
 private fun SculptQuickActionBar(
+    brush: SculptBrush,
+    brushRadius: Float,
+    brushStrength: Float,
     invert: Boolean,
     symmetryX: Boolean,
+    stabilize: Boolean,
+    onCycleBrush: () -> Unit,
+    onBrushRadiusChange: (Float) -> Unit,
+    onBrushStrengthChange: (Float) -> Unit,
     onSubdivide: () -> Unit,
     onToggleInvert: () -> Unit,
     onToggleSymmetryX: () -> Unit,
+    onToggleStabilize: () -> Unit,
     onUndo: () -> Unit,
     onShowTooltip: (String) -> Unit
 ) {
@@ -2229,10 +2354,40 @@ private fun SculptQuickActionBar(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            FilledTonalButton(onClick = onCycleBrush) {
+                Text(brush.name.lowercase().replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelMedium)
+            }
+            TextButton(onClick = { onBrushRadiusChange(brushRadius * 0.8f) }) {
+                Text("Size -", style = MaterialTheme.typography.labelMedium)
+            }
+            Text(
+                text = String.format("%.2f", brushRadius),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = { onBrushRadiusChange(brushRadius * 1.25f) }) {
+                Text("Size +", style = MaterialTheme.typography.labelMedium)
+            }
+            TextButton(onClick = { onBrushStrengthChange(brushStrength * 0.8f) }) {
+                Text("Str -", style = MaterialTheme.typography.labelMedium)
+            }
+            Text(
+                text = "${(brushStrength * 100).toInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = { onBrushStrengthChange(brushStrength * 1.25f) }) {
+                Text("Str +", style = MaterialTheme.typography.labelMedium)
+            }
+            TextButton(onClick = onToggleStabilize) {
+                Text(if (stabilize) "Steady: On" else "Steady", style = MaterialTheme.typography.labelMedium)
+            }
             StudioTooltipIconButton(
                 icon = RoModelIcons.Subdivide,
                 label = "Subdivide Mesh (More Sculpt Detail)",

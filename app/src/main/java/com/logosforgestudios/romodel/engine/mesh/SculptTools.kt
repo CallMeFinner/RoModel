@@ -1,0 +1,75 @@
+package com.logosforgestudios.romodel.engine.mesh
+
+import com.logosforgestudios.romodel.engine.math.Vec3
+import com.logosforgestudios.romodel.engine.scene.MeshData
+import com.logosforgestudios.romodel.engine.scene.SculptBrush
+import com.logosforgestudios.romodel.engine.scene.SculptFalloff
+import kotlin.math.ceil
+import kotlin.math.max
+
+object SculptTools {
+
+    fun falloff(t: Float, type: SculptFalloff): Float {
+        val clamped = t.coerceIn(0f, 1f)
+        return when (type) {
+            SculptFalloff.SMOOTH -> clamped * clamped * (3f - 2f * clamped)
+            SculptFalloff.SHARP -> clamped * clamped * clamped
+            SculptFalloff.CONSTANT -> 1f
+        }
+    }
+
+    fun stabilizedHit(previous: Vec3?, raw: Vec3, amount: Float): Vec3 {
+        if (previous == null) return raw
+        val follow = (1f - amount.coerceIn(0f, 0.9f)).coerceIn(0.1f, 1f)
+        return previous.lerp(raw, follow)
+    }
+
+    fun dabPositions(from: Vec3?, to: Vec3, radius: Float, maxDabs: Int): List<Vec3> {
+        if (from == null) return listOf(to)
+        val distance = from.distanceTo(to)
+        val spacing = max(radius * 0.25f, 0.001f)
+        val steps = ceil(distance / spacing).toInt().coerceIn(1, maxDabs.coerceAtLeast(1))
+        return (1..steps).map { step -> from.lerp(to, step.toFloat() / steps.toFloat()) }
+    }
+
+    fun dabStrength(strength: Float, dabCount: Int, brush: SculptBrush): Float {
+        if (brush == SculptBrush.GRAB || dabCount <= 1) return strength
+        return strength / dabCount.toFloat()
+    }
+
+    fun maxDabsForVertexCount(vertexCount: Int): Int = when {
+        vertexCount > 60000 -> 6
+        vertexCount > 25000 -> 12
+        else -> 24
+    }
+
+    fun boundsCenter(mesh: MeshData): Vec3 {
+        if (mesh.vertexCount == 0) return Vec3.ZERO
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        var i = 0
+        while (i + 2 < mesh.vertices.size) {
+            val x = mesh.vertices[i]
+            val y = mesh.vertices[i + 1]
+            val z = mesh.vertices[i + 2]
+            if (x < minX) minX = x
+            if (y < minY) minY = y
+            if (z < minZ) minZ = z
+            if (x > maxX) maxX = x
+            if (y > maxY) maxY = y
+            if (z > maxZ) maxZ = z
+            i += 3
+        }
+        return Vec3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f)
+    }
+
+    fun mirroredHit(hit: Vec3, center: Vec3, signX: Float, signY: Float, signZ: Float): Vec3 = Vec3(
+        center.x + (hit.x - center.x) * signX,
+        center.y + (hit.y - center.y) * signY,
+        center.z + (hit.z - center.z) * signZ
+    )
+}

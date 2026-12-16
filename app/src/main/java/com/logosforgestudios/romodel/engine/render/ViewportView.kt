@@ -300,7 +300,8 @@ class ViewportPointerEngine(
             mode = GestureMode.NONE
             primaryPointerId = -1L
 
-            if (isTap) {
+            val tapMode = actions.getInteractionMode()
+            if (isTap && tapMode != InteractionMode.SCALP && tapMode != InteractionMode.SCULPT) {
                 val hitNodeId = actions.pickNodeAt(tapPos.x, tapPos.y)
                 actions.onSelectNode(hitNodeId)
             }
@@ -320,10 +321,10 @@ class ViewportPointerEngine(
     private fun flushPendingGizmoDrag(eventTimeMs: Long) {
         if (pendingGizmoAxis in 0..2 && abs(pendingGizmoDelta) > 1e-5f) {
             actions.onGizmoDrag(pendingGizmoAxis, pendingGizmoDelta, pendingGizmoTool)
+            lastGizmoFlushMs = eventTimeMs
         }
         pendingGizmoDelta = 0f
         pendingGizmoAxis = -1
-        lastGizmoFlushMs = eventTimeMs
     }
 
     private fun finishSingleFingerActionIfNeeded() {

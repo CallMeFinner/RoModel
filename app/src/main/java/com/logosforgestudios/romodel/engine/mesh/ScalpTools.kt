@@ -10,7 +10,39 @@ enum class ScalpPaintMode {
     DENSITY
 }
 
+enum class PartPreset(val label: String, val nodeName: String, val partType: String, val defaultOffsetScale: Float) {
+    SCALP("Scalp", "Scalp", "scalp", 1f),
+    SHIRT("Shirt", "Shirt", "shirt", 2f),
+    ARMOR("Armor", "Armor", "armor", 4f),
+    HAT("Hat", "Hat", "hat", 2f),
+    MASK("Mask", "Mask", "mask", 1.5f),
+    SHOES("Shoes", "Shoes", "shoes", 2f),
+    CUSTOM("Custom", "Part", "custom", 1f)
+}
+
 object ScalpTools {
+
+    fun partOffset(meshDiagonal: Float, offsetScale: Float): Float {
+        val safeDiagonal = if (meshDiagonal.isFinite()) meshDiagonal else 0f
+        val safeScale = if (offsetScale.isFinite()) offsetScale else 0f
+        val base = (safeDiagonal * 0.005f).coerceIn(0.002f, 0.03f)
+        return base * safeScale.coerceIn(0f, 8f)
+    }
+
+    fun partMetadata(preset: PartPreset, sourceNodeId: String): Map<String, String> = mapOf(
+        "romodel.role" to "part",
+        "romodel.partType" to preset.partType,
+        "romodel.sourceNodeId" to sourceNodeId
+    )
+
+    fun partTypeOf(metadata: Map<String, String>): String? = when (metadata["romodel.role"]) {
+        "part" -> metadata["romodel.partType"] ?: "custom"
+        "scalp" -> "scalp"
+        else -> null
+    }
+
+    fun isPartNode(metadata: Map<String, String>): Boolean =
+        metadata["romodel.role"] == "part" || metadata["romodel.role"] == "scalp"
 
     fun facesWithinBrush(mesh: MeshData, localHit: Vec3, radius: Float): Set<Int> {
         if (radius <= 0f || mesh.triangleCount <= 0) return emptySet()
@@ -109,13 +141,17 @@ object ScalpTools {
             val ny = if (hasNormal) mesh.normals[sp + 1] else 1f
             val nz = if (hasNormal) mesh.normals[sp + 2] else 0f
             val nLen = sqrt(nx * nx + ny * ny + nz * nz)
-            val inv = if (nLen > 1e-8f) 1f / nLen else 0f
-            outVertices[dp] = mesh.vertices[sp] + nx * inv * normalOffset
-            outVertices[dp + 1] = mesh.vertices[sp + 1] + ny * inv * normalOffset
-            outVertices[dp + 2] = mesh.vertices[sp + 2] + nz * inv * normalOffset
-            outNormals[dp] = nx * inv
-            outNormals[dp + 1] = ny * inv
-            outNormals[dp + 2] = nz * inv
+            val useFallback = nLen <= 1e-8f || !nLen.isFinite()
+            val inv = if (useFallback) 0f else 1f / nLen
+            val unitX = if (useFallback) 0f else nx * inv
+            val unitY = if (useFallback) 1f else ny * inv
+            val unitZ = if (useFallback) 0f else nz * inv
+            outVertices[dp] = mesh.vertices[sp] + unitX * normalOffset
+            outVertices[dp + 1] = mesh.vertices[sp + 1] + unitY * normalOffset
+            outVertices[dp + 2] = mesh.vertices[sp + 2] + unitZ * normalOffset
+            outNormals[dp] = unitX
+            outNormals[dp + 1] = unitY
+            outNormals[dp + 2] = unitZ
             if (mesh.uvs.size >= src * 2 + 2) {
                 outUvs[newIdx * 2] = mesh.uvs[src * 2]
                 outUvs[newIdx * 2 + 1] = mesh.uvs[src * 2 + 1]
@@ -125,7 +161,7 @@ object ScalpTools {
                     outColors[newIdx * colorComps + c] = mesh.vertexColors[src * colorComps + c]
                 }
             }
-            outDensity[newIdx] = mesh.hairDensity?.getOrNull(src)?.coerceIn(0f, 1f) ?: 1f
+            outDensity[newIdx] = 1f
             mesh.weights[src]?.let { list ->
                 if (list.isNotEmpty()) outWeights[newIdx] = list.map { it.copy() }
             }
@@ -154,14 +190,17 @@ object ScalpTools {
             mesh.hairDensity?.getOrNull(i)?.coerceIn(0f, 1f) ?: 0f
         }
         val sign = if (subtract) -1f else 1f
+        var changed = false
         for (v in 0 until vCount) {
             val dist = vertexAt(mesh, v).distanceTo(localHit)
             if (dist > radius) continue
             val falloff = 1f - dist / radius
             val delta = sign * strength * falloff * falloff
-            density[v] = (density[v] + delta).coerceIn(0f, 1f)
+            val next = (density[v] + delta).coerceIn(0f, 1f)
+            if (next != density[v]) changed = true
+            density[v] = next
         }
-        return mesh.copy(hairDensity = density)
+        return if (changed) mesh.copy(hairDensity = density) else mesh
     }
 
     fun blurDensity(
@@ -187,6 +226,7 @@ object ScalpTools {
         }
         val density = FloatArray(vCount) { i -> source.getOrNull(i)?.coerceIn(0f, 1f) ?: 0f }
         val blend = strength.coerceIn(0f, 1f)
+        var changed = false
         for (v in 0 until vCount) {
             if (neighbors[v].isEmpty()) continue
             val dist = vertexAt(mesh, v).distanceTo(localHit)
@@ -199,9 +239,11 @@ object ScalpTools {
                 count++
             }
             val avg = sum / count
-            density[v] = (density[v] + (avg - density[v]) * blend * falloff).coerceIn(0f, 1f)
+            val next = (density[v] + (avg - density[v]) * blend * falloff).coerceIn(0f, 1f)
+            if (next != density[v]) changed = true
+            density[v] = next
         }
-        return mesh.copy(hairDensity = density)
+        return if (changed) mesh.copy(hairDensity = density) else mesh
     }
 
     private fun vertexAt(mesh: MeshData, index: Int): Vec3 {

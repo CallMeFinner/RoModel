@@ -2,6 +2,7 @@ package com.logosforgestudios.romodel
 
 import com.logosforgestudios.romodel.engine.io.ProjectStorage
 import com.logosforgestudios.romodel.engine.math.Vec3
+import com.logosforgestudios.romodel.engine.mesh.PartPreset
 import com.logosforgestudios.romodel.engine.mesh.ScalpTools
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.ProjectMetadata
@@ -10,6 +11,7 @@ import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.VertexWeight
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -122,5 +124,62 @@ class ScalpToolsTest {
         val restoredDensity = restored.nodes.first().mesh!!.hairDensity
         assertNotNull(restoredDensity)
         assertEquals(mesh.hairDensity.toList(), restoredDensity!!.toList())
+    }
+
+    @Test
+    fun partPresetsCoverModelPartsWithScalpUnchanged() {
+        assertEquals(listOf("scalp", "shirt", "armor", "hat", "mask", "shoes", "custom"), PartPreset.entries.map { it.partType })
+        assertEquals("Scalp", PartPreset.SCALP.nodeName)
+        assertEquals(1f, PartPreset.SCALP.defaultOffsetScale, 0.0001f)
+        assertEquals("Part", PartPreset.CUSTOM.nodeName)
+        assertTrue(PartPreset.ARMOR.defaultOffsetScale > PartPreset.SHIRT.defaultOffsetScale)
+    }
+
+    @Test
+    fun partOffsetScalesFromZeroAndClamps() {
+        assertEquals(0f, ScalpTools.partOffset(4f, 0f), 0.0001f)
+        assertEquals(0.02f, ScalpTools.partOffset(4f, 1f), 0.0001f)
+        assertEquals(0.08f, ScalpTools.partOffset(4f, 4f), 0.0001f)
+        assertEquals(0.16f, ScalpTools.partOffset(4f, 8f), 0.0001f)
+        assertEquals(0.16f, ScalpTools.partOffset(4f, 99f), 0.0001f)
+        assertEquals(0f, ScalpTools.partOffset(Float.NaN, 1f), 0.0001f)
+        assertEquals(0.002f, ScalpTools.partOffset(0.01f, 1f), 0.0001f)
+    }
+
+    @Test
+    fun maskPaintWithoutChangeReturnsSameMesh() {
+        val mesh = quadMesh()
+        assertSame(mesh, ScalpTools.paintDensity(mesh, Vec3(100f, 100f, 100f), 0.5f, 0.35f, subtract = false))
+        val saturated = mesh.copy(hairDensity = FloatArray(mesh.vertexCount) { 1f })
+        assertSame(saturated, ScalpTools.paintDensity(saturated, Vec3(0.5f, 0.5f, 0f), 2f, 0.35f, subtract = false))
+        assertSame(saturated, ScalpTools.blurDensity(saturated, Vec3(0.5f, 0.5f, 0f), 2f, 0.55f))
+    }
+
+    @Test
+    fun extractStartsMaskAtFullAndFixesZeroNormals() {
+        val base = quadMesh()
+        val mesh = base.copy(
+            normals = FloatArray(base.normals.size),
+            hairDensity = FloatArray(base.vertexCount)
+        )
+        val extracted = ScalpTools.extractSubMesh(mesh, setOf(0), 0.1f)
+        assertNotNull(extracted)
+        assertEquals(listOf(1f, 1f, 1f), extracted!!.hairDensity!!.toList())
+        assertEquals(0.1f, extracted.vertices[1], 0.0001f)
+        assertEquals(1f, extracted.normals[1], 0.0001f)
+    }
+
+    @Test
+    fun partMetadataAndLegacyScalpRole() {
+        val meta = ScalpTools.partMetadata(PartPreset.SHIRT, "torso-1")
+        assertEquals("part", meta["romodel.role"])
+        assertEquals("shirt", ScalpTools.partTypeOf(meta))
+        assertTrue(ScalpTools.isPartNode(meta))
+        val legacy = mapOf("romodel.role" to "scalp", "romodel.sourceNodeId" to "head-1")
+        assertEquals("scalp", ScalpTools.partTypeOf(legacy))
+        assertTrue(ScalpTools.isPartNode(legacy))
+        assertEquals(null, ScalpTools.partTypeOf(emptyMap()))
+        assertEquals("custom", ScalpTools.partTypeOf(mapOf("romodel.role" to "part")))
+        assertEquals(null, ScalpTools.partTypeOf(mapOf("romodel.partType" to "shirt")))
     }
 }
