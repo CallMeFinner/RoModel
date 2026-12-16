@@ -121,10 +121,7 @@ private class RenderedOverlaySnapshot(
     val interactionMode: InteractionMode,
     val activeAxis: Int,
     val eye: Vec3,
-    val target: Vec3,
-    val fovDeg: Float,
-    val nearPlane: Float,
-    val farPlane: Float,
+    val viewProj: Mat4,
     val outlineColorHex: Long,
     val outlineThickness: Float
 )
@@ -145,10 +142,7 @@ private class RenderedOverlaySnapshotHolder {
             prev.interactionMode == next.interactionMode &&
             prev.activeAxis == next.activeAxis &&
             prev.eye == next.eye &&
-            prev.target == next.target &&
-            prev.fovDeg == next.fovDeg &&
-            prev.nearPlane == next.nearPlane &&
-            prev.farPlane == next.farPlane &&
+            prev.viewProj.m.contentEquals(next.viewProj.m) &&
             prev.outlineColorHex == next.outlineColorHex &&
             prev.outlineThickness == next.outlineThickness
         ) return
@@ -344,29 +338,49 @@ fun FilamentViewportHost(
                 camHash = camHash * 31 + surfaceWidth
                 camHash = camHash * 31 + surfaceHeight
 
+                val aspect = surfaceWidth.toDouble() / max(surfaceHeight, 1).toDouble()
+                val safeEye = if (eye.x.isFinite() && eye.y.isFinite() && eye.z.isFinite()) eye else Vec3(5f, 4f, 6f)
+                val safeTarget = if (target.x.isFinite() && target.y.isFinite() && target.z.isFinite()) target else Vec3.ZERO
+                val finalEye = if ((safeEye - safeTarget).lengthSquared() < 1e-6f) safeTarget + Vec3(0f, 1f, 5f) else safeEye
+                val safeFov = if (cam.fovDeg.isFinite()) cam.fovDeg.coerceIn(10f, 120f) else 52f
+                val safeNear = if (cam.nearPlane.isFinite() && cam.nearPlane > 0.001f) cam.nearPlane else 0.08f
+                val safeFar = if (cam.farPlane.isFinite() && cam.farPlane > safeNear + 1.0f) cam.farPlane else 500f
+                val safeAspect = if (aspect.isFinite() && aspect > 0.05) aspect else 1.0
+
                 if (!hasLastCamSnapshot || camHash != lastCamHash) {
                     hasLastCamSnapshot = true
                     lastCamHash = camHash
-                    val aspect = surfaceWidth.toDouble() / max(surfaceHeight, 1).toDouble()
-                    val safeEye = if (eye.x.isFinite() && eye.y.isFinite() && eye.z.isFinite()) eye else Vec3(5f, 4f, 6f)
-                    val safeTarget = if (target.x.isFinite() && target.y.isFinite() && target.z.isFinite()) target else Vec3.ZERO
-                    val finalEye = if ((safeEye - safeTarget).lengthSquared() < 1e-6f) safeTarget + Vec3(0f, 1f, 5f) else safeEye
                     session.filamentCamera.lookAt(
                         finalEye.x.toDouble(), finalEye.y.toDouble(), finalEye.z.toDouble(),
                         safeTarget.x.toDouble(), safeTarget.y.toDouble(), safeTarget.z.toDouble(),
                         0.0, 1.0, 0.0
                     )
-                    val safeFov = if (cam.fovDeg.isFinite()) cam.fovDeg.coerceIn(10f, 120f).toDouble() else 52.0
-                    val safeNear = if (cam.nearPlane.isFinite() && cam.nearPlane > 0.001f) cam.nearPlane.toDouble() else 0.08
-                    val safeFar = if (cam.farPlane.isFinite() && cam.farPlane > safeNear + 1.0) cam.farPlane.toDouble() else 500.0
                     session.filamentCamera.setProjection(
-                        safeFov,
-                        if (aspect.isFinite() && aspect > 0.05) aspect else 1.0,
-                        safeNear,
-                        safeFar,
+                        safeFov.toDouble(),
+                        safeAspect,
+                        safeNear.toDouble(),
+                        safeFar.toDouble(),
                         Camera.Fov.VERTICAL
                     )
                 }
+
+                val pendingOverlaySnapshot = RenderedOverlaySnapshot(
+                    scene = activeScene,
+                    selectedNodeId = currentSelectedNodeId,
+                    shadingMode = activeShadingMode,
+                    gizmoTool = currentGizmoTool,
+                    interactionMode = currentInteractionMode,
+                    activeAxis = renderer.activeGizmoAxis,
+                    eye = finalEye,
+                    viewProj = Mat4.perspective(
+                        safeFov * FILAMENT_DEG_TO_RAD,
+                        safeAspect.toFloat(),
+                        safeNear,
+                        safeFar
+                    ) * Mat4.lookAt(finalEye, safeTarget, Vec3.UP),
+                    outlineColorHex = activeSettings.outlineColorHex,
+                    outlineThickness = activeSettings.outlineThickness
+                )
 
 
                 session.syncSceneIfNeeded(activeScene, currentShowGrid)
@@ -379,23 +393,7 @@ fun FilamentViewportHost(
                     if (session.filamentRenderer.beginFrame(sc, frameTimeNanos)) {
                         session.filamentRenderer.render(session.view)
                         session.filamentRenderer.endFrame()
-                        overlaySnapshotHolder.update(
-                            RenderedOverlaySnapshot(
-                                scene = activeScene,
-                                selectedNodeId = currentSelectedNodeId,
-                                shadingMode = activeShadingMode,
-                                gizmoTool = currentGizmoTool,
-                                interactionMode = currentInteractionMode,
-                                activeAxis = renderer.activeGizmoAxis,
-                                eye = eye,
-                                target = target,
-                                fovDeg = cam.fovDeg,
-                                nearPlane = cam.nearPlane,
-                                farPlane = cam.farPlane,
-                                outlineColorHex = activeSettings.outlineColorHex,
-                                outlineThickness = activeSettings.outlineThickness
-                            )
-                        )
+                        overlaySnapshotHolder.update(pendingOverlaySnapshot)
 
                         if (!vulkanHealthMarked) {
                             vulkanHealthMarked = true
@@ -479,17 +477,10 @@ fun FilamentViewportHost(
             val overlayActiveAxis = snap?.activeAxis ?: renderer.activeGizmoAxis
             val overlayOutlineColorHex = snap?.outlineColorHex ?: currentSettings.outlineColorHex
             val overlayOutlineThickness = snap?.outlineThickness ?: currentSettings.outlineThickness
-            val aspect = w / h
             val eye = snap?.eye ?: renderer.camera.getEyePosition()
-            val target = snap?.target ?: renderer.camera.target
-            val viewMat = Mat4.lookAt(eye, target, Vec3.UP)
-            val projMat = Mat4.perspective(
-                (snap?.fovDeg ?: renderer.camera.fovDeg) * FILAMENT_DEG_TO_RAD,
-                aspect,
-                snap?.nearPlane ?: renderer.camera.nearPlane,
-                snap?.farPlane ?: renderer.camera.farPlane
-            )
-            val vp = projMat * viewMat
+            val vp = snap?.viewProj ?: (
+                renderer.camera.getProjectionMatrix(w / h) * renderer.camera.getViewMatrix()
+                )
 
 
             if (overlayShadingMode == ShadingMode.WIREFRAME || overlayShadingMode == ShadingMode.XRAY) {
