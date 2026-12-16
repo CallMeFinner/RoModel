@@ -1,94 +1,72 @@
-name: RoModel Universal Signed APK
+name: RoModel Universal + arm64 Signed APKs
 
 on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
   workflow_dispatch:
 
 jobs:
-  build-universal-apk:
-    name: Build Universal 32-bit + 64-bit Signed Release APK
+  build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout RoModel
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK 35, NDK & CMake
+      - name: Install Android SDK 35, NDK and CMake
         run: |
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ -z "$SDK_ROOT" ]; then
-            SDK_ROOT="/usr/local/lib/android/sdk"
-          fi
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$SDK_ROOT" -name sdkmanager 2>/dev/null | head -n 1 || true)
-          fi
-          if [ -z "$SDKMANAGER" ]; then
-            mkdir -p "$SDK_ROOT/cmdline-tools"
-            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline-tools.zip
-            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
-            mv /tmp/cmdline-tools/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          fi
+          SDKMANAGER=$(find "$SDK_ROOT" -name sdkmanager | head -n 1)
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264" "cmake;3.22.1"
 
-      - name: Set up Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
           cache-disabled: true
 
-      - name: Decode Release Signing Keystore from Secrets
-        id: signing
+      - name: Decode keystore
         env:
           KEYSTORE_B64: ${{ secrets.RUBLEND_KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/romodel-release.keystore"
-            echo "RUBLEND_KEYSTORE_PATH=$RUNNER_TEMP/romodel-release.keystore" >> "$GITHUB_ENV"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "RoModel release keystore decoded successfully."
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::RUBLEND_KEYSTORE_B64 secret not set; RoModel APK will be built unsigned."
-          fi
+          test -n "$KEYSTORE_B64" || { echo "::error::RUBLEND_KEYSTORE_B64 secret is missing"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/romodel-release.jks"
+          echo "RUBLEND_KEYSTORE_PATH=$RUNNER_TEMP/romodel-release.jks" >> "$GITHUB_ENV"
 
-      - name: Build Universal Release APK (armeabi-v7a + arm64-v8a + x86_64)
+      - name: Build universal signed APK
         env:
           RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
           RUBLEND_KEY_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS }}
           RUBLEND_KEY_PASSWORD: ${{ secrets.RUBLEND_KEY_PASSWORD }}
         run: |
           gradle assembleRelease --no-daemon --stacktrace
+          mkdir -p out
+          cp app/build/outputs/apk/release/*.apk out/RoModel-universal.apk
 
-      - name: Verify Universal ABIs and APK Signature
+      - name: Apply arm64 patch
+        run: git apply romodel-arm64-vulkan-gles.patch
+
+      - name: Build arm64 signed APK
+        env:
+          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
+          RUBLEND_KEY_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS }}
+          RUBLEND_KEY_PASSWORD: ${{ secrets.RUBLEND_KEY_PASSWORD }}
         run: |
-          APK_DIR="app/build/outputs/apk/release"
-          ls -lh "$APK_DIR"
-          APK=$(find "$APK_DIR" -name "*.apk" | head -n 1)
-          test -n "$APK"
-          echo "Inspecting RoModel native libraries in $APK:"
-          unzip -l "$APK" | grep "lib/"
-          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
-            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
-          fi
-          cp "$APK" "$RUNNER_TEMP/RoModel-universal-release.apk"
+          gradle clean assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/*.apk out/RoModel-arm64.apk
 
-      - name: Upload Universal Release APK Artifact
-        uses: actions/upload-artifact@v4
+      - name: Verify both APKs
+        run: |
+          for f in out/*.apk; do
+            echo "== $f"
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$f"
+            unzip -l "$f" | grep "lib/" | awk '{print $4}' | cut -d/ -f1,2 | sort -u
+          done
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: RoModel-universal-release-apk
-          path: ${{ runner.temp }}/RoModel-universal-release.apk
-          retention-days: 30
+          name: RoModel-signed-apks
+          path: out/*.apk
+          retention-days: 1
