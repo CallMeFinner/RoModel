@@ -157,7 +157,7 @@ class ScalpToolsTest {
     }
 
     @Test
-    fun extractStartsMaskAtFullAndFixesZeroNormals() {
+    fun extractPreservesZeroMaskAndFixesZeroNormals() {
         val base = quadMesh()
         val mesh = base.copy(
             normals = FloatArray(base.normals.size),
@@ -165,7 +165,7 @@ class ScalpToolsTest {
         )
         val extracted = ScalpTools.extractSubMesh(mesh, setOf(0), 0.1f)
         assertNotNull(extracted)
-        assertEquals(listOf(1f, 1f, 1f), extracted!!.hairDensity!!.toList())
+        assertEquals(listOf(0f, 0f, 0f), extracted!!.hairDensity!!.toList())
         assertEquals(0.1f, extracted.vertices[1], 0.0001f)
         assertEquals(1f, extracted.normals[1], 0.0001f)
     }

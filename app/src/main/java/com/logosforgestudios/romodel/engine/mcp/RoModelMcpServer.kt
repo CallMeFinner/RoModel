@@ -892,7 +892,11 @@ class RoModelMcpServer(
             }
 
             "set_material" -> {
-                val nodeId = resolveNodeId(args) ?: error("Node not found")
+                val nodeId = resolveExplicitNodeId(args) ?: error("Node not found (pass a valid nodeId or name)")
+                val targetNode = viewModel.uiState.value.scene.findNode(nodeId)
+                    ?: error("Node not found")
+                if (targetNode.type != NodeType.MESH || targetNode.mesh == null) error("Target node is not a MESH")
+                if (targetNode.locked) error("Target node is locked")
                 viewModel.selectNode(nodeId)
                 viewModel.updateMaterial { mat ->
                     val bc = args.optJSONArray("baseColor")
@@ -919,10 +923,36 @@ class RoModelMcpServer(
                         opacity = if (args.has("opacity")) args.optDouble("opacity").toFloat().coerceIn(0f, 1f) else mat.opacity,
                         emissiveColor = nextEm,
                         emissiveStrength = if (args.has("emissiveStrength")) args.optDouble("emissiveStrength").toFloat().coerceAtLeast(0f) else mat.emissiveStrength,
-                        doubleSided = if (args.has("doubleSided")) args.optBoolean("doubleSided") else mat.doubleSided
-                    )
+                        doubleSided = if (args.has("doubleSided")) args.optBoolean("doubleSided") else mat.doubleSided,
+                        alphaMode = if (args.has("alphaMode")) {
+                            when (args.optString("alphaMode").uppercase()) {
+                                "OPAQUE" -> com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode.OPAQUE
+                                "MASK" -> com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode.MASK
+                                "BLEND" -> com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode.BLEND
+                                else -> error("Invalid alphaMode")
+                            }
+                        } else {
+                            mat.alphaMode
+                        },
+                        alphaCutoff = if (args.has("alphaCutoff")) {
+                            args.optDouble("alphaCutoff").toFloat().coerceIn(0f, 1f)
+                        } else {
+                            mat.alphaCutoff
+                        }
+                    ).sanitized()
                 }
-                JSONObject().put("ok", true).put("nodeId", nodeId).toString()
+                val applied = viewModel.uiState.value.scene.findNode(nodeId)?.material
+                    ?: error("Material update was not applied")
+                JSONObject().apply {
+                    put("ok", true)
+                    put("nodeId", nodeId)
+                    put("metallic", applied.metallic.toDouble())
+                    put("roughness", applied.roughness.toDouble())
+                    put("opacity", applied.opacity.toDouble())
+                    put("alphaMode", applied.alphaMode.name)
+                    put("emissiveStrength", applied.emissiveStrength.toDouble())
+                    put("doubleSided", applied.doubleSided)
+                }.toString()
             }
 
             "set_light" -> {
@@ -1040,6 +1070,19 @@ class RoModelMcpServer(
 
             else -> error("Unknown MCP tool: $name")
         }
+    }
+
+    private fun resolveExplicitNodeId(args: JSONObject): String? {
+        val scene = viewModel.uiState.value.scene
+        val byId = args.optString("nodeId", "").trim()
+        if (byId.isNotEmpty()) return byId.takeIf { scene.findNode(it) != null }
+        val byName = args.optString("name", "").trim()
+        if (byName.isNotEmpty()) {
+            val matches = scene.nodes.filter { it.name.equals(byName, ignoreCase = true) }
+            if (matches.size > 1) error("Ambiguous node name: $byName")
+            return matches.firstOrNull()?.id
+        }
+        return null
     }
 
     private fun resolveNodeId(args: JSONObject): String? {

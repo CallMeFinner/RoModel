@@ -434,6 +434,44 @@ data class MaterialData(
         emissiveColor = emissiveColor.copyOf()
     )
 
+    fun sanitized(): MaterialData {
+        fun finite(value: Float, fallback: Float): Float = if (value.isFinite()) value else fallback
+        fun unit(value: Float, fallback: Float): Float = finite(value, fallback).coerceIn(0f, 1f)
+        fun color(values: FloatArray, defaults: FloatArray): FloatArray =
+            FloatArray(defaults.size) { index -> unit(values.getOrElse(index) { defaults[index] }, defaults[index]) }
+        val cleanOpacity = unit(opacity, 1f)
+        val cleanAlpha = unit(baseColor.getOrElse(3) { 1f }, 1f)
+        val resolvedMode = when {
+            alphaMode == MaterialAlphaMode.MASK -> MaterialAlphaMode.MASK
+            alphaMode == MaterialAlphaMode.BLEND || cleanOpacity * cleanAlpha < 0.999f -> MaterialAlphaMode.BLEND
+            else -> MaterialAlphaMode.OPAQUE
+        }
+        fun uri(value: String?): String? = value?.trim()?.takeIf { it.isNotEmpty() }
+        return copy(
+            name = name.trim().ifBlank { "DefaultMaterial" },
+            baseColor = color(baseColor, floatArrayOf(0.78f, 0.80f, 0.84f, 1f)),
+            metallic = unit(metallic, 0f),
+            roughness = unit(roughness, 0.55f),
+            emissiveColor = color(emissiveColor, floatArrayOf(0f, 0f, 0f)),
+            emissiveStrength = finite(emissiveStrength, 0f).coerceIn(0f, 32f),
+            opacity = cleanOpacity,
+            alphaMode = resolvedMode,
+            alphaCutoff = unit(alphaCutoff, 0.5f),
+            normalScale = finite(normalScale, 1f).coerceIn(0f, 4f),
+            aoStrength = unit(aoStrength, 1f),
+            uvScaleX = finite(uvScaleX, 1f).coerceIn(-64f, 64f),
+            uvScaleY = finite(uvScaleY, 1f).coerceIn(-64f, 64f),
+            uvOffsetX = finite(uvOffsetX, 0f).coerceIn(-64f, 64f),
+            uvOffsetY = finite(uvOffsetY, 0f).coerceIn(-64f, 64f),
+            albedoTextureUri = uri(albedoTextureUri),
+            normalTextureUri = uri(normalTextureUri),
+            roughnessTextureUri = uri(roughnessTextureUri),
+            metallicTextureUri = uri(metallicTextureUri),
+            aoTextureUri = uri(aoTextureUri),
+            emissiveTextureUri = uri(emissiveTextureUri)
+        )
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is MaterialData) return false
@@ -491,6 +529,135 @@ data class MaterialData(
         result = 31 * result + (aoTextureUri?.hashCode() ?: 0)
         result = 31 * result + (emissiveTextureUri?.hashCode() ?: 0)
         return result
+    }
+}
+
+
+enum class MaterialPresetKind {
+    PLASTIC,
+    METAL,
+    GLASS,
+    CLAY,
+    NEON
+}
+
+object MaterialMath {
+    fun metallicRoughnessFactors(material: MaterialData): Pair<Float, Float> {
+        val clean = material.sanitized()
+        return clean.metallic to clean.roughness
+    }
+
+    fun emissiveFactor(material: MaterialData, hasEmissiveTexture: Boolean): FloatArray {
+        val clean = material.sanitized()
+        val scale = minOf(clean.emissiveStrength, 1f)
+        return FloatArray(3) { index -> clean.emissiveColor[index] * scale }
+    }
+
+    fun emissiveStrength(material: MaterialData): Float = material.sanitized().emissiveStrength
+
+    fun applyPreset(material: MaterialData, preset: MaterialPresetKind): MaterialData {
+        val clean = material.sanitized()
+        val reset = clean.copy(
+            name = preset.name.lowercase().replaceFirstChar { it.uppercase() },
+            emissiveColor = floatArrayOf(0f, 0f, 0f),
+            emissiveStrength = 0f,
+            opacity = 1f,
+            alphaMode = MaterialAlphaMode.OPAQUE,
+            alphaCutoff = 0.5f,
+            doubleSided = false,
+            unshaded = false,
+            albedoTextureUri = null,
+            normalTextureUri = null,
+            roughnessTextureUri = null,
+            metallicTextureUri = null,
+            aoTextureUri = null,
+            emissiveTextureUri = null
+        )
+        return when (preset) {
+            MaterialPresetKind.PLASTIC -> reset.copy(metallic = 0f, roughness = 0.35f)
+            MaterialPresetKind.METAL -> reset.copy(metallic = 0.92f, roughness = 0.24f)
+            MaterialPresetKind.GLASS -> reset.copy(
+                metallic = 0f,
+                roughness = 0.08f,
+                opacity = 0.28f,
+                alphaMode = MaterialAlphaMode.BLEND,
+                doubleSided = true
+            )
+            MaterialPresetKind.CLAY -> reset.copy(metallic = 0f, roughness = 0.88f)
+            MaterialPresetKind.NEON -> reset.copy(
+                metallic = 0f,
+                roughness = 0.2f,
+                emissiveColor = floatArrayOf(0.25f, 0.72f, 1f),
+                emissiveStrength = 2.2f
+            )
+        }.sanitized()
+    }
+
+    fun matchesPreset(material: MaterialData, preset: MaterialPresetKind): Boolean {
+        val applied = applyPreset(material, preset)
+        val clean = material.sanitized()
+        return clean.name == applied.name &&
+            clean.metallic == applied.metallic &&
+            clean.roughness == applied.roughness &&
+            clean.emissiveColor.contentEquals(applied.emissiveColor) &&
+            clean.emissiveStrength == applied.emissiveStrength &&
+            clean.opacity == applied.opacity &&
+            clean.alphaMode == applied.alphaMode &&
+            clean.doubleSided == applied.doubleSided &&
+            clean.unshaded == applied.unshaded &&
+            clean.albedoTextureUri == applied.albedoTextureUri &&
+            clean.normalTextureUri == applied.normalTextureUri &&
+            clean.roughnessTextureUri == applied.roughnessTextureUri &&
+            clean.metallicTextureUri == applied.metallicTextureUri &&
+            clean.aoTextureUri == applied.aoTextureUri &&
+            clean.emissiveTextureUri == applied.emissiveTextureUri
+    }
+
+    fun hueShift(rgb: FloatArray, hueDegrees: Float): FloatArray {
+        val r = rgb.getOrElse(0) { 0.8f }.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.8f }
+        val g = rgb.getOrElse(1) { 0.8f }.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.8f }
+        val b = rgb.getOrElse(2) { 0.8f }.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.8f }
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val delta = max - min
+        if (max <= 0f || delta <= 0.001f) return floatArrayOf(r, g, b)
+        val saturation = delta / max
+        val hue = ((hueDegrees % 360f) + 360f) % 360f
+        val chroma = max * saturation
+        val x = chroma * (1f - kotlin.math.abs((hue / 60f) % 2f - 1f))
+        val m = max - chroma
+        val (rr, gg, bb) = when {
+            hue < 60f -> Triple(chroma, x, 0f)
+            hue < 120f -> Triple(x, chroma, 0f)
+            hue < 180f -> Triple(0f, chroma, x)
+            hue < 240f -> Triple(0f, x, chroma)
+            hue < 300f -> Triple(x, 0f, chroma)
+            else -> Triple(chroma, 0f, x)
+        }
+        return floatArrayOf(rr + m, gg + m, bb + m)
+    }
+
+    fun undoLabel(nodeId: String, before: MaterialData, after: MaterialData): String {
+        val fields = ArrayList<String>()
+        if (before.name != after.name) fields.add("name")
+        if (!before.baseColor.contentEquals(after.baseColor)) fields.add("baseColor")
+        if (before.metallic != after.metallic) fields.add("metallic")
+        if (before.roughness != after.roughness) fields.add("roughness")
+        if (!before.emissiveColor.contentEquals(after.emissiveColor) || before.emissiveStrength != after.emissiveStrength) fields.add("emissive")
+        if (before.opacity != after.opacity || before.alphaMode != after.alphaMode || before.alphaCutoff != after.alphaCutoff) fields.add("alpha")
+        if (before.doubleSided != after.doubleSided || before.unshaded != after.unshaded) fields.add("shading")
+        if (before.normalScale != after.normalScale || before.aoStrength != after.aoStrength) fields.add("maps")
+        if (before.uvScaleX != after.uvScaleX || before.uvScaleY != after.uvScaleY || before.uvOffsetX != after.uvOffsetX || before.uvOffsetY != after.uvOffsetY) fields.add("uv")
+        if (before.castShadows != after.castShadows || before.receiveShadows != after.receiveShadows) fields.add("shadows")
+        if (
+            before.albedoTextureUri != after.albedoTextureUri ||
+            before.normalTextureUri != after.normalTextureUri ||
+            before.roughnessTextureUri != after.roughnessTextureUri ||
+            before.metallicTextureUri != after.metallicTextureUri ||
+            before.aoTextureUri != after.aoTextureUri ||
+            before.emissiveTextureUri != after.emissiveTextureUri
+        ) fields.add("textures")
+        return "Edit Material $nodeId ${if (fields.isEmpty()) "none" else fields.joinToString("+")}"
     }
 }
 
@@ -761,7 +928,7 @@ data class ProjectMetadata(
     val author: String = "",
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val modifiedAtEpochMs: Long = System.currentTimeMillis(),
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val unitSystem: UnitSystem = UnitSystem.METERS,
     val objectCount: Int = 0
 )

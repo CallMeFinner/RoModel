@@ -39,6 +39,7 @@ import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.LightData
 import com.logosforgestudios.romodel.engine.scene.LightKind
 import com.logosforgestudios.romodel.engine.scene.MaterialData
+import com.logosforgestudios.romodel.engine.scene.MaterialMath
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.NodeType
 import com.logosforgestudios.romodel.engine.scene.PostProcessSettings
@@ -1266,8 +1267,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val updatedMaterial = transform(target.material.deepCopy())
-        mutateScene(undoLabel = "Edit Material", coalesceWindowMs = 500L) { scene ->
+        val updatedMaterial = transform(target.material.deepCopy()).sanitized()
+        if (updatedMaterial == target.material.sanitized()) return
+        val previousUris = setOfNotNull(
+            target.material.albedoTextureUri,
+            target.material.normalTextureUri,
+            target.material.roughnessTextureUri,
+            target.material.metallicTextureUri,
+            target.material.aoTextureUri,
+            target.material.emissiveTextureUri
+        )
+        val textureUris = listOfNotNull(
+            updatedMaterial.albedoTextureUri,
+            updatedMaterial.normalTextureUri,
+            updatedMaterial.roughnessTextureUri,
+            updatedMaterial.metallicTextureUri,
+            updatedMaterial.aoTextureUri,
+            updatedMaterial.emissiveTextureUri
+        ).filter { it !in previousUris }
+        val unreadable = textureUris.firstOrNull { uri ->
+            runCatching {
+                getApplication<Application>().contentResolver.openInputStream(android.net.Uri.parse(uri))?.use { true } ?: false
+            }.getOrDefault(false).not()
+        }
+        if (unreadable != null) {
+            setStatus("Texture cannot be read: ${unreadable.substringAfterLast('/')}")
+        }
+        mutateScene(
+            undoLabel = MaterialMath.undoLabel(selectedId, target.material.sanitized(), updatedMaterial),
+            coalesceWindowMs = 2000L
+        ) { scene ->
             val updatedNodes = scene.nodes.map { node ->
                 if (node.id == selectedId) node.copy(material = updatedMaterial) else node
             }
@@ -1765,7 +1794,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             parentId = source.parentId,
             transform = source.transform.deepCopy(),
             mesh = scalpMesh,
-            material = source.material.deepCopy().copy(doubleSided = true),
+            material = source.material.deepCopy().copy(name = "${generateUniqueName(state.scene, state.partPreset.nodeName)}_Mat", doubleSided = true).sanitized(),
             metadata = ScalpTools.partMetadata(state.partPreset, source.id)
         )
         mutateScene(
@@ -2247,8 +2276,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             name = "${uniqueName}_Mat",
                             baseColor = item.baseColor.copyOf(),
                             opacity = item.opacity,
+                            alphaMode = item.alphaMode,
+                            alphaCutoff = item.alphaCutoff,
                             doubleSided = item.doubleSided
-                        )
+                        ).sanitized()
                     )
                     addedNodes.add(node)
                     tempScene = tempScene.copy(nodes = tempScene.nodes + node)
@@ -2292,15 +2323,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val stamp = timestampSuffix()
             val outFile = File(exportsDir, "${safeName}_$stamp.$ext")
 
+            val textureFailures = LinkedHashSet<String>()
             when (normalized) {
                 "OBJ" -> ModelExchange.exportObj(scene, outFile)
                 "STL" -> ModelExchange.exportStl(scene, outFile)
-                "GLB" -> ModelExchange.exportGlb(scene, outFile)
+                "GLB" -> ModelExchange.exportGlb(
+                    scene = scene,
+                    outFile = outFile,
+                    context = getApplication<Application>(),
+                    onTextureFailure = { textureFailures.add(it) }
+                )
                 "RBXMX" -> ModelExchange.exportRbxmx(scene, outFile)
                 "RBXM" -> ModelExchange.exportRbxm(scene, outFile)
             }
 
-            setStatus("Exported $normalized to exports/${outFile.name}")
+            val notes = ArrayList<String>()
+            if (textureFailures.isNotEmpty()) {
+                notes.add("${textureFailures.size} texture(s) could not be read and were omitted")
+            }
+            setStatus(
+                "Exported $normalized to exports/${outFile.name}" +
+                    if (notes.isEmpty()) "" else " (${notes.joinToString("; ")})"
+            )
             outFile
         }.onFailure { err ->
             setStatus("Export failed: ${err.message ?: "unknown error"}")

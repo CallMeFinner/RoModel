@@ -19,6 +19,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.ui.platform.LocalContext
 import com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode
+import com.logosforgestudios.romodel.engine.scene.MaterialMath
+import com.logosforgestudios.romodel.engine.scene.MaterialPresetKind
 import com.logosforgestudios.romodel.engine.scene.SculptFalloff
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
@@ -2856,7 +2858,15 @@ private fun MaterialSectionContent(
     onToggleWireframeOverlay: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val mat = selectedNode.material
+    val mat = selectedNode.material.sanitized()
+    if (selectedNode.locked) {
+        Text(
+            text = "Locked — unlock this node to edit its material",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
     val baseColor = Color(
         red = mat.baseColor.getOrElse(0) { 0.8f }.coerceIn(0f, 1f),
         green = mat.baseColor.getOrElse(1) { 0.8f }.coerceIn(0f, 1f),
@@ -2880,8 +2890,8 @@ private fun MaterialSectionContent(
                 when (slot) {
                     "albedo" -> cur.copy(albedoTextureUri = uriStr)
                     "normal" -> cur.copy(normalTextureUri = uriStr)
-                    "roughness" -> cur.copy(roughnessTextureUri = uriStr)
-                    "metallic" -> cur.copy(metallicTextureUri = uriStr)
+                    "roughness" -> cur.copy(roughnessTextureUri = uriStr, roughness = 1f)
+                    "metallic" -> cur.copy(metallicTextureUri = uriStr, metallic = 1f)
                     "ao" -> cur.copy(aoTextureUri = uriStr)
                     "emissive" -> cur.copy(emissiveTextureUri = uriStr)
                     else -> cur
@@ -2903,11 +2913,11 @@ private fun MaterialSectionContent(
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     val presets = listOf(
-        "Plastic" to { m: MaterialData -> m.copy(metallic = 0.0f, roughness = 0.35f, opacity = 1f, alphaMode = MaterialAlphaMode.OPAQUE, unshaded = false) },
-        "Metal" to { m: MaterialData -> m.copy(metallic = 0.92f, roughness = 0.24f, opacity = 1f, alphaMode = MaterialAlphaMode.OPAQUE, unshaded = false) },
-        "Glass" to { m: MaterialData -> m.copy(metallic = 0.0f, roughness = 0.08f, opacity = 0.28f, alphaMode = MaterialAlphaMode.BLEND, doubleSided = true, unshaded = false) },
-        "Clay" to { m: MaterialData -> m.copy(metallic = 0.0f, roughness = 0.88f, opacity = 1f, alphaMode = MaterialAlphaMode.OPAQUE, unshaded = false) },
-        "Neon" to { m: MaterialData -> m.copy(emissiveColor = floatArrayOf(0.25f, 0.72f, 1.0f), emissiveStrength = 2.2f, roughness = 0.2f) }
+        "Plastic" to MaterialPresetKind.PLASTIC,
+        "Metal" to MaterialPresetKind.METAL,
+        "Glass" to MaterialPresetKind.GLASS,
+        "Clay" to MaterialPresetKind.CLAY,
+        "Neon" to MaterialPresetKind.NEON
     )
     Row(
         modifier = Modifier
@@ -2915,12 +2925,20 @@ private fun MaterialSectionContent(
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        presets.forEach { (label, updater) ->
+        presets.forEach { (label, preset) ->
             Surface(
-                onClick = { onUpdateMaterial(updater) },
+                enabled = !selectedNode.locked,
+                onClick = { onUpdateMaterial { m -> MaterialMath.applyPreset(m, preset) } },
                 shape = RoundedCornerShape(9.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                border = BorderStroke(
+                    if (MaterialMath.matchesPreset(mat, preset)) 2.dp else 1.dp,
+                    if (MaterialMath.matchesPreset(mat, preset)) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    }
+                )
             ) {
                 Text(
                     text = label,
@@ -2943,21 +2961,33 @@ private fun MaterialSectionContent(
             MaterialAlphaMode.BLEND to "Blend"
         ),
         selectedValue = mat.alphaMode,
+        enabled = !selectedNode.locked,
         onSelect = { mode ->
             onUpdateMaterial { cur ->
-                cur.copy(
-                    alphaMode = mode,
-                    opacity = if (mode == MaterialAlphaMode.BLEND && cur.opacity >= 0.99f) 0.5f else cur.opacity
-                )
+                if (mode == MaterialAlphaMode.OPAQUE) {
+                    cur.copy(
+                        alphaMode = mode,
+                        opacity = 1f,
+                        baseColor = floatArrayOf(
+                            cur.baseColor.getOrElse(0) { 0.8f },
+                            cur.baseColor.getOrElse(1) { 0.8f },
+                            cur.baseColor.getOrElse(2) { 0.8f },
+                            1f
+                        )
+                    )
+                } else {
+                    cur.copy(alphaMode = mode)
+                }
             }
         }
     )
-    if (mat.alphaMode == MaterialAlphaMode.BLEND || mat.opacity < 0.999f) {
+    run {
         LabeledCompactSlider(
             label = "Alpha / Opacity",
             value = mat.opacity,
             valueRange = 0f..1f,
             valueText = "${(mat.opacity * 100).roundToInt()}%",
+        enabled = !selectedNode.locked,
             onValueChange = { op ->
                 onUpdateMaterial { cur ->
                     cur.copy(
@@ -2974,27 +3004,32 @@ private fun MaterialSectionContent(
             value = mat.alphaCutoff,
             valueRange = 0.01f..0.99f,
             valueText = String.format("%.2f", mat.alphaCutoff),
+        enabled = !selectedNode.locked,
             onValueChange = { cut -> onUpdateMaterial { it.copy(alphaCutoff = cut) } }
         )
     }
     CompactSwitchRow(
         label = "Double-Sided (No Cull)",
         checked = mat.doubleSided,
+        enabled = !selectedNode.locked,
         onCheckedChange = { ds -> onUpdateMaterial { it.copy(doubleSided = ds) } }
     )
     CompactSwitchRow(
         label = "Unshaded (Shadeless)",
         checked = mat.unshaded,
+        enabled = !selectedNode.locked,
         onCheckedChange = { u -> onUpdateMaterial { it.copy(unshaded = u) } }
     )
     CompactSwitchRow(
         label = "Cast Shadows",
         checked = mat.castShadows,
+        enabled = !selectedNode.locked,
         onCheckedChange = { cs -> onUpdateMaterial { it.copy(castShadows = cs) } }
     )
     CompactSwitchRow(
         label = "Receive Shadows",
         checked = mat.receiveShadows,
+        enabled = !selectedNode.locked,
         onCheckedChange = { rs -> onUpdateMaterial { it.copy(receiveShadows = rs) } }
     )
 
@@ -3050,7 +3085,7 @@ private fun MaterialSectionContent(
                     .clip(CircleShape)
                     .background(swatchColor)
                     .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape)
-                    .clickable {
+                    .clickable(enabled = !selectedNode.locked) {
                         onUpdateMaterial { cur ->
                             cur.copy(baseColor = floatArrayOf(rgb[0], rgb[1], rgb[2], cur.baseColor.getOrElse(3) { 1f }))
                         }
@@ -3066,16 +3101,75 @@ private fun MaterialSectionContent(
         value = curHue,
         valueRange = 0f..360f,
         valueText = "${curHue.roundToInt()}°",
+        enabled = !selectedNode.locked,
         onValueChange = { hue ->
-            val sat = rgbSaturation(mat.baseColor.getOrElse(0) { 0.8f }, mat.baseColor.getOrElse(1) { 0.8f }, mat.baseColor.getOrElse(2) { 0.8f }).coerceAtLeast(0.45f)
-            val v = maxOf(mat.baseColor.getOrElse(0) { 0.8f }, mat.baseColor.getOrElse(1) { 0.8f }, mat.baseColor.getOrElse(2) { 0.8f }).coerceAtLeast(0.55f)
-            val (r, g, b) = hsvToRgb(hue, sat, v)
+            val shifted = MaterialMath.hueShift(mat.baseColor, hue)
+            val r = shifted[0]
+            val g = shifted[1]
+            val b = shifted[2]
             onUpdateMaterial { cur ->
                 cur.copy(baseColor = floatArrayOf(r, g, b, cur.baseColor.getOrElse(3) { 1f }))
             }
         }
     )
+    val curSaturation = rgbSaturation(
+        mat.baseColor.getOrElse(0) { 0.8f },
+        mat.baseColor.getOrElse(1) { 0.8f },
+        mat.baseColor.getOrElse(2) { 0.8f }
+    )
+    LabeledCompactSlider(
+        label = "Saturation",
+        value = curSaturation,
+        valueRange = 0f..1f,
+        valueText = "${(curSaturation * 100).roundToInt()}%",
+        enabled = !selectedNode.locked,
+        onValueChange = { saturation ->
+            onUpdateMaterial { cur ->
+                val hue = rgbToHue(
+                    cur.baseColor.getOrElse(0) { 0.8f },
+                    cur.baseColor.getOrElse(1) { 0.8f },
+                    cur.baseColor.getOrElse(2) { 0.8f }
+                )
+                val value = maxOf(
+                    cur.baseColor.getOrElse(0) { 0.8f },
+                    cur.baseColor.getOrElse(1) { 0.8f },
+                    cur.baseColor.getOrElse(2) { 0.8f }
+                )
+                val (r, g, b) = hsvToRgb(hue, saturation, value)
+                cur.copy(baseColor = floatArrayOf(r, g, b, cur.baseColor.getOrElse(3) { 1f }))
+            }
+        }
+    )
+    val curValue = maxOf(
+        mat.baseColor.getOrElse(0) { 0.8f },
+        mat.baseColor.getOrElse(1) { 0.8f },
+        mat.baseColor.getOrElse(2) { 0.8f }
+    )
+    LabeledCompactSlider(
+        label = "Value",
+        value = curValue,
+        valueRange = 0f..1f,
+        valueText = "${(curValue * 100).roundToInt()}%",
+        enabled = !selectedNode.locked,
+        onValueChange = { value ->
+            onUpdateMaterial { cur ->
+                val hue = rgbToHue(
+                    cur.baseColor.getOrElse(0) { 0.8f },
+                    cur.baseColor.getOrElse(1) { 0.8f },
+                    cur.baseColor.getOrElse(2) { 0.8f }
+                )
+                val saturation = rgbSaturation(
+                    cur.baseColor.getOrElse(0) { 0.8f },
+                    cur.baseColor.getOrElse(1) { 0.8f },
+                    cur.baseColor.getOrElse(2) { 0.8f }
+                )
+                val (r, g, b) = hsvToRgb(hue, saturation, value)
+                cur.copy(baseColor = floatArrayOf(r, g, b, cur.baseColor.getOrElse(3) { 1f }))
+            }
+        }
+    )
     TextureSlotRow(
+        enabled = !selectedNode.locked,
         label = "Albedo Texture",
         uri = mat.albedoTextureUri,
         onPick = { pickTexture("albedo") },
@@ -3096,9 +3190,11 @@ private fun MaterialSectionContent(
         value = mat.metallic,
         valueRange = 0f..1f,
         valueText = "${(mat.metallic * 100).roundToInt()}%",
+        enabled = !selectedNode.locked,
         onValueChange = { m -> onUpdateMaterial { it.copy(metallic = m) } }
     )
     TextureSlotRow(
+        enabled = !selectedNode.locked,
         label = "Metallic Map",
         uri = mat.metallicTextureUri,
         onPick = { pickTexture("metallic") },
@@ -3109,9 +3205,11 @@ private fun MaterialSectionContent(
         value = mat.roughness,
         valueRange = 0.02f..1f,
         valueText = "${(mat.roughness * 100).roundToInt()}%",
+        enabled = !selectedNode.locked,
         onValueChange = { r -> onUpdateMaterial { it.copy(roughness = r) } }
     )
     TextureSlotRow(
+        enabled = !selectedNode.locked,
         label = "Roughness Map",
         uri = mat.roughnessTextureUri,
         onPick = { pickTexture("roughness") },
@@ -3128,6 +3226,7 @@ private fun MaterialSectionContent(
         color = MaterialTheme.colorScheme.primary
     )
     TextureSlotRow(
+        enabled = !selectedNode.locked,
         label = "Normal Map",
         uri = mat.normalTextureUri,
         onPick = { pickTexture("normal") },
@@ -3139,10 +3238,12 @@ private fun MaterialSectionContent(
             value = mat.normalScale,
             valueRange = 0f..3f,
             valueText = String.format("%.2f", mat.normalScale),
+        enabled = !selectedNode.locked,
             onValueChange = { ns -> onUpdateMaterial { it.copy(normalScale = ns) } }
         )
     }
     TextureSlotRow(
+        enabled = !selectedNode.locked,
         label = "AO Texture",
         uri = mat.aoTextureUri,
         onPick = { pickTexture("ao") },
@@ -3154,6 +3255,7 @@ private fun MaterialSectionContent(
             value = mat.aoStrength,
             valueRange = 0f..1f,
             valueText = "${(mat.aoStrength * 100).roundToInt()}%",
+        enabled = !selectedNode.locked,
             onValueChange = { ao -> onUpdateMaterial { it.copy(aoStrength = ao) } }
         )
     }
@@ -3167,11 +3269,33 @@ private fun MaterialSectionContent(
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.primary
     )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        MATERIAL_SWATCHES.forEach { rgb ->
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(rgb[0], rgb[1], rgb[2], 1f))
+                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape)
+                    .clickable(enabled = !selectedNode.locked) {
+                        onUpdateMaterial { cur ->
+                            cur.copy(emissiveColor = floatArrayOf(rgb[0], rgb[1], rgb[2]))
+                        }
+                    }
+            )
+        }
+    }
     LabeledCompactSlider(
         label = "Emission Energy",
         value = mat.emissiveStrength,
         valueRange = 0f..8f,
         valueText = String.format("%.2f", mat.emissiveStrength),
+        enabled = !selectedNode.locked,
         onValueChange = { e ->
             onUpdateMaterial { cur ->
                 val hasColor = cur.emissiveColor.any { it > 0.01f }
@@ -3185,6 +3309,7 @@ private fun MaterialSectionContent(
         }
     )
     TextureSlotRow(
+        enabled = !selectedNode.locked,
         label = "Emission Texture",
         uri = mat.emissiveTextureUri,
         onPick = { pickTexture("emissive") },
@@ -3205,6 +3330,7 @@ private fun MaterialSectionContent(
         value = mat.uvScaleX,
         valueRange = 0.1f..12f,
         valueText = String.format("%.1fx", mat.uvScaleX),
+        enabled = !selectedNode.locked,
         onValueChange = { sx -> onUpdateMaterial { it.copy(uvScaleX = sx) } }
     )
     LabeledCompactSlider(
@@ -3212,6 +3338,7 @@ private fun MaterialSectionContent(
         value = mat.uvScaleY,
         valueRange = 0.1f..12f,
         valueText = String.format("%.1fx", mat.uvScaleY),
+        enabled = !selectedNode.locked,
         onValueChange = { sy -> onUpdateMaterial { it.copy(uvScaleY = sy) } }
     )
     LabeledCompactSlider(
@@ -3219,6 +3346,7 @@ private fun MaterialSectionContent(
         value = mat.uvOffsetX,
         valueRange = -2f..2f,
         valueText = String.format("%.2f", mat.uvOffsetX),
+        enabled = !selectedNode.locked,
         onValueChange = { ox -> onUpdateMaterial { it.copy(uvOffsetX = ox) } }
     )
     LabeledCompactSlider(
@@ -3226,6 +3354,7 @@ private fun MaterialSectionContent(
         value = mat.uvOffsetY,
         valueRange = -2f..2f,
         valueText = String.format("%.2f", mat.uvOffsetY),
+        enabled = !selectedNode.locked,
         onValueChange = { oy -> onUpdateMaterial { it.copy(uvOffsetY = oy) } }
     )
 
@@ -3240,10 +3369,24 @@ private fun MaterialSectionContent(
 private fun TextureSlotRow(
     label: String,
     uri: String?,
+    enabled: Boolean = true,
     onPick: () -> Unit,
     onClear: () -> Unit
 ) {
     val hasImage = !uri.isNullOrBlank()
+    val context = LocalContext.current
+    var readable by remember(uri) { mutableStateOf<Boolean?>(null) }
+    androidx.compose.runtime.LaunchedEffect(uri) {
+        readable = if (uri.isNullOrBlank()) {
+            null
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(android.net.Uri.parse(uri))?.use { true } ?: false
+                }.getOrDefault(false)
+            }
+        }
+    }
     val shortName = remember(uri) {
         if (uri.isNullOrBlank()) "None"
         else uri.substringAfterLast('/').substringAfterLast(':').take(16)
@@ -3261,7 +3404,7 @@ private fun TextureSlotRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onPick)
+                .clickable(enabled = enabled, onClick = onPick)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3289,15 +3432,24 @@ private fun TextureSlotRow(
                     maxLines = 1
                 )
                 Text(
-                    text = if (hasImage) shortName else "Tap to load image...",
+                    text = when {
+                        !hasImage -> "Tap to load image..."
+                        readable == false -> "Cannot read: $shortName"
+                        else -> shortName
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = if (hasImage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        readable == false -> MaterialTheme.colorScheme.error
+                        hasImage -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             if (hasImage) {
                 Surface(
+                    enabled = enabled,
                     onClick = onClear,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),

@@ -3,8 +3,8 @@ package com.logosforgestudios.romodel.engine.io
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.util.Base64
 import com.logosforgestudios.romodel.engine.math.Vec3
+import com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
@@ -25,7 +25,9 @@ data class ImportedMesh(
     val scale: Vec3 = Vec3(1f, 1f, 1f),
     val baseColor: FloatArray = floatArrayOf(0.78f, 0.80f, 0.84f, 1f),
     val opacity: Float = 1f,
-    val doubleSided: Boolean = false
+    val doubleSided: Boolean = false,
+    val alphaMode: MaterialAlphaMode = MaterialAlphaMode.OPAQUE,
+    val alphaCutoff: Float = 0.5f
 )
 
 object ModelImporter {
@@ -412,10 +414,20 @@ object ModelImporter {
 
                 var baseColor = floatArrayOf(0.78f, 0.80f, 0.84f, 1f)
                 var doubleSided = false
+                var importedOpacity = 1f
+                var importedAlphaMode = MaterialAlphaMode.OPAQUE
+                var importedAlphaCutoff = 0.5f
                 if (prim.has("material") && materials != null) {
                     val mat = materials.optJSONObject(prim.getInt("material"))
                     if (mat != null) {
                         doubleSided = mat.optBoolean("doubleSided", false)
+                        importedAlphaMode = when (mat.optString("alphaMode", "OPAQUE").uppercase()) {
+                            "MASK" -> MaterialAlphaMode.MASK
+                            "BLEND" -> MaterialAlphaMode.BLEND
+                            else -> MaterialAlphaMode.OPAQUE
+                        }
+                        importedAlphaCutoff = mat.optDouble("alphaCutoff", 0.5).toFloat()
+                            .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.5f }
                         val pbr = mat.optJSONObject("pbrMetallicRoughness")
                         val cf = pbr?.optJSONArray("baseColorFactor")
                         if (cf != null && cf.length() >= 3) {
@@ -423,8 +435,13 @@ object ModelImporter {
                                 finiteOrZero(cf.optDouble(0, 0.78).toFloat()),
                                 finiteOrZero(cf.optDouble(1, 0.80).toFloat()),
                                 finiteOrZero(cf.optDouble(2, 0.84).toFloat()),
-                                finiteOrZero(cf.optDouble(3, 1.0).toFloat())
+                                1f
                             )
+                            importedOpacity = if (importedAlphaMode == MaterialAlphaMode.OPAQUE) {
+                                1f
+                            } else {
+                                finiteOrZero(cf.optDouble(3, 1.0).toFloat()).coerceIn(0f, 1f)
+                            }
                         }
                     }
                 }
@@ -436,8 +453,10 @@ object ModelImporter {
                         name = primName,
                         mesh = mesh,
                         baseColor = baseColor,
-                        opacity = baseColor[3].coerceIn(0f, 1f),
-                        doubleSided = doubleSided
+                        opacity = importedOpacity,
+                        doubleSided = doubleSided,
+                        alphaMode = importedAlphaMode,
+                        alphaCutoff = importedAlphaCutoff
                     )
                 )
             }
@@ -554,9 +573,14 @@ object ModelImporter {
                                         name = top.name,
                                         mesh = mesh,
                                         position = Vec3(top.posX, top.posY, top.posZ),
-                                        baseColor = floatArrayOf(top.r, top.g, top.b, 1f - top.transparency.coerceIn(0f, 1f)),
-                                        opacity = (1f - top.transparency).coerceIn(0f, 1f),
-                                        doubleSided = top.doubleSided
+                                        baseColor = floatArrayOf(top.r, top.g, top.b, 1f),
+                                        opacity = (1f - top.transparency.coerceIn(0f, 1f)).coerceIn(0f, 1f),
+                                        doubleSided = top.doubleSided,
+                                        alphaMode = if (top.transparency.coerceIn(0f, 1f) > 0.001f) {
+                                            MaterialAlphaMode.BLEND
+                                        } else {
+                                            MaterialAlphaMode.OPAQUE
+                                        }
                                     )
                                 )
                             }
@@ -575,7 +599,7 @@ object ModelImporter {
     }
 
     fun decodeRobloxMeshV2(base64: String): MeshData? {
-        val raw = runCatching { Base64.decode(base64, Base64.DEFAULT) }.getOrNull() ?: return null
+        val raw = runCatching { java.util.Base64.getMimeDecoder().decode(base64) }.getOrNull() ?: return null
         return decodeRobloxMeshV2Bytes(raw)
     }
 

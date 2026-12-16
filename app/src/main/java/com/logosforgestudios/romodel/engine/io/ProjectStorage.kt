@@ -25,6 +25,7 @@ import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.scene.ThemePreset
 import com.logosforgestudios.romodel.engine.scene.Transform
 import android.util.JsonReader
+import kotlin.math.abs
 import android.util.JsonToken
 import com.logosforgestudios.romodel.engine.scene.EnvironmentPreset
 import com.logosforgestudios.romodel.engine.scene.FilamentAoType
@@ -78,7 +79,8 @@ object ProjectStorage {
     private const val MANIFEST_FILE_NAME = "workspace_manifest.json"
     private const val PROJECT_EXT = ".romodel"
     private const val PREFS_NAME = "romodel_studio_settings"
-    private const val CURRENT_SCHEMA_VERSION = 1
+    private const val CURRENT_SCHEMA_VERSION = 2
+    private const val MR_SCALAR_MIGRATION_SCHEMA_VERSION = 2
 
     fun workspaceRoot(context: Context): File = File(context.filesDir, WORKSPACE_DIR_NAME)
 
@@ -886,16 +888,23 @@ object ProjectStorage {
     }
 
     private fun deserializeScene(root: JSONObject, fallbackId: String): StudioScene {
-        val metadata = root.optJSONObject("metadata")
+        val loadedMetadata = root.optJSONObject("metadata")
             ?.let { deserializeMetadata(it, fallbackId) }
             ?: ProjectMetadata(id = fallbackId)
+        val sourceSchemaVersion = when {
+            root.has("schemaVersion") -> root.optInt("schemaVersion", loadedMetadata.schemaVersion)
+            root.optJSONObject("metadata")?.has("schemaVersion") == true -> loadedMetadata.schemaVersion
+            else -> 1
+        }
+        val migrateMrScalars = sourceSchemaVersion < MR_SCALAR_MIGRATION_SCHEMA_VERSION
+        val metadata = loadedMetadata.copy(schemaVersion = CURRENT_SCHEMA_VERSION)
 
         val nodes = ArrayList<SceneNode>()
         val nodesArr = root.optJSONArray("nodes")
         if (nodesArr != null) {
             for (i in 0 until nodesArr.length()) {
                 val obj = nodesArr.optJSONObject(i) ?: continue
-                nodes.add(deserializeNode(obj))
+                nodes.add(deserializeNode(obj, migrateMrScalars))
             }
         }
 
@@ -1193,7 +1202,7 @@ object ProjectStorage {
         }
     }
 
-    private fun deserializeNode(obj: JSONObject): SceneNode {
+    private fun deserializeNode(obj: JSONObject, migrateMrScalars: Boolean = false): SceneNode {
         val parentId = if (obj.isNull("parentId")) null else obj.optString("parentId", null)
         val metaMap = LinkedHashMap<String, String>()
         val metaObj = obj.optJSONObject("metadata")
@@ -1213,7 +1222,7 @@ object ProjectStorage {
             visible = obj.optBoolean("visible", true),
             locked = obj.optBoolean("locked", false),
             mesh = obj.optJSONObject("mesh")?.let { deserializeMesh(it) },
-            material = obj.optJSONObject("material")?.let { deserializeMaterial(it) } ?: MaterialData(),
+            material = obj.optJSONObject("material")?.let { deserializeMaterial(it, migrateMrScalars) } ?: MaterialData(),
             light = obj.optJSONObject("light")?.let { deserializeLight(it) },
             bone = obj.optJSONObject("bone")?.let { deserializeBone(it) },
             metadata = metaMap
@@ -1232,7 +1241,7 @@ object ProjectStorage {
         scale = jsonToVec3(obj.optJSONArray("scale"), Vec3.ONE)
     )
 
-    private fun serializeMaterial(m: MaterialData): JSONObject = JSONObject().apply {
+    private fun serializeMaterial(raw: MaterialData): JSONObject { val m = raw.sanitized(); return JSONObject().apply {
         put("name", m.name)
         put("baseColor", floatArrayToJson(m.baseColor))
         put("metallic", m.metallic.toDouble())
@@ -1258,9 +1267,10 @@ object ProjectStorage {
         put("metallicTextureUri", m.metallicTextureUri ?: JSONObject.NULL)
         put("aoTextureUri", m.aoTextureUri ?: JSONObject.NULL)
         put("emissiveTextureUri", m.emissiveTextureUri ?: JSONObject.NULL)
-    }
+    } }
 
-    private fun deserializeMaterial(obj: JSONObject): MaterialData = MaterialData(
+    private fun deserializeMaterial(obj: JSONObject, migrateMrScalars: Boolean = false): MaterialData {
+        val loaded = MaterialData(
         name = obj.optString("name", "DefaultMaterial"),
         baseColor = jsonToFloatArray(obj.optJSONArray("baseColor"), floatArrayOf(0.78f, 0.80f, 0.84f, 1.0f)),
         metallic = obj.optDouble("metallic", 0.0).toFloat(),
@@ -1286,7 +1296,13 @@ object ProjectStorage {
         metallicTextureUri = if (obj.isNull("metallicTextureUri")) null else obj.optString("metallicTextureUri", null),
         aoTextureUri = if (obj.isNull("aoTextureUri")) null else obj.optString("aoTextureUri", null),
         emissiveTextureUri = if (obj.isNull("emissiveTextureUri")) null else obj.optString("emissiveTextureUri", null)
-    )
+        ).sanitized()
+        if (!migrateMrScalars) return loaded
+        return loaded.copy(
+            metallic = if (!loaded.metallicTextureUri.isNullOrBlank() && abs(loaded.metallic) < 0.000001f) 1f else loaded.metallic,
+            roughness = if (!loaded.roughnessTextureUri.isNullOrBlank() && abs(loaded.roughness) < 0.000001f) 1f else loaded.roughness
+        )
+    }
 
     private fun serializeMesh(mesh: MeshData): JSONObject = JSONObject().apply {
         put("vertices", floatArrayToJson(mesh.vertices))

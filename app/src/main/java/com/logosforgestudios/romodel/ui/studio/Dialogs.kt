@@ -716,6 +716,13 @@ private val EXPORT_FORMATS: List<ExportFormatSpec> = listOf(
         title = "RuStudio / Roblox XML",
         description = "Direct Model XML for RuStudio & Roblox",
         icon = Icons.Rounded.Code
+    ),
+    ExportFormatSpec(
+        formatId = "rbxm",
+        extension = ".RBXM",
+        title = "Roblox Binary Model",
+        description = "Binary Model for Roblox Studio",
+        icon = Icons.Rounded.Code
     )
 )
 

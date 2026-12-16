@@ -90,6 +90,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 private const val FILAMENT_TAG = "RoModelFilament"
+private const val MATERIAL_REBUILD_DEBOUNCE_MS = 90L
+private const val REBUILD_RETRY_MS = 500L
 private const val FILAMENT_DEG_TO_RAD = (PI / 180.0).toFloat()
 private const val FILAMENT_FPS_INTERVAL_NS = 650_000_000L
 private const val CUBEMAP_SIZE = 64
@@ -629,6 +631,15 @@ private class FilamentSession private constructor(
     private var lastPostProcessShadingMode: ShadingMode? = null
     private var lastPostProcessStudioSettings: StudioSettings? = null
     private var destroyed = false
+    private var lastGeometrySignature: Int = 0
+    private var pendingMaterialScene: StudioScene? = null
+    private var pendingMaterialShowGrid: Boolean = true
+    private var pendingMaterialSinceMs: Long = 0L
+    private var lastRebuildAttemptMs: Long = 0L
+    private var lastFailedSignature: Int = Int.MIN_VALUE
+    private val meshGeometryHashCache = java.util.IdentityHashMap<com.logosforgestudios.romodel.engine.scene.MeshData, Int>()
+    var lastTextureFailureUri: String? = null
+        private set
 
     companion object {
         fun create(context: Context, renderEngine: RenderEngine): FilamentSession {
@@ -695,82 +706,150 @@ private class FilamentSession private constructor(
 
     fun syncSceneIfNeeded(scene: StudioScene, showGrid: Boolean) {
         if (destroyed) return
-        if (scene === lastCheckedScene && showGrid == lastCheckedShowGrid && currentAsset != null) return
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        val pending = pendingMaterialScene
+        if (pending != null && scene === lastCheckedScene && showGrid == lastCheckedShowGrid) {
+            if (nowMs - pendingMaterialSinceMs < MATERIAL_REBUILD_DEBOUNCE_MS) return
+            rebuildSceneAsset(pending, pendingMaterialShowGrid, nowMs)
+            return
+        }
+        if (scene === lastCheckedScene && showGrid == lastCheckedShowGrid && currentAsset != null && pending == null) {
+            if (lastFailedSignature == Int.MIN_VALUE) return
+            if (nowMs - lastRebuildAttemptMs < REBUILD_RETRY_MS) return
+            rebuildSceneAsset(scene, showGrid, nowMs)
+            return
+        }
         lastCheckedScene = scene
         lastCheckedShowGrid = showGrid
         val structSig = computeStructureSignature(scene, showGrid)
-        if (structSig != lastStructureSignature || currentAsset == null) {
-            lastStructureSignature = structSig
-            lastTransformSignature = computeTransformSignature(scene)
-
-            runCatching {
-                val glbBytes = ModelExchange.exportGlbToBytes(
-                    scene = scene,
-                    useNodeIdsAsNames = true,
-                    includeStudioGrid = showGrid,
-                    context = appContext
-                )
-                if (glbBytes.isEmpty()) return
-
-                currentAsset?.let { oldAsset ->
-                    filamentScene.removeEntities(oldAsset.entities)
-                    assetLoader.destroyAsset(oldAsset)
-                    currentAsset = null
-                    nodeEntityById = emptyMap()
-                }
-
-                val asset = assetLoader.createAsset(ByteBuffer.wrap(glbBytes))
-                if (asset != null) {
-                    resourceLoader.loadResources(asset)
-                    asset.releaseSourceData()
-                    val gridEntity = asset.getFirstEntityByName("__ROMODEL_FLOOR_GRID__")
-                    val rm = engine.renderableManager
-                    val nodeByEntity = HashMap<Int, com.logosforgestudios.romodel.engine.scene.SceneNode>()
-                    val entityByNodeId = HashMap<String, Int>()
-                    for (n in scene.nodes) {
-                        val ent = asset.getFirstEntityByName(n.id)
-                        if (ent != 0) {
-                            nodeByEntity[ent] = n
-                            entityByNodeId[n.id] = ent
-                        }
-                    }
-                    nodeEntityById = entityByNodeId
-                    for (ent in asset.entities) {
-                        if (rm.hasComponent(ent)) {
-                            val ri = rm.getInstance(ent)
-                            val isGrid = (ent == gridEntity)
-                            val nodeMat = nodeByEntity[ent]?.material
-                            rm.setCastShadows(ri, !isGrid && (nodeMat?.castShadows ?: true))
-                            rm.setReceiveShadows(ri, !isGrid && (nodeMat?.receiveShadows ?: true))
-                        }
-                    }
-                    filamentScene.addEntities(asset.entities)
-                    currentAsset = asset
-                }
-            }.onFailure { err ->
-                Log.w(FILAMENT_TAG, "Skipped malformed mesh during GLB sync: ${err.message}")
-            }
+        val geometrySig = computeGeometrySignature(scene, showGrid)
+        if (structSig == lastStructureSignature && currentAsset != null) {
+            pendingMaterialScene = null
+            applyShadowFlags(scene)
+            syncTransformsIfNeeded(scene)
             return
         }
+        val materialOnly = currentAsset != null && geometrySig == lastGeometrySignature
+        if (materialOnly && nowMs - lastRebuildAttemptMs < MATERIAL_REBUILD_DEBOUNCE_MS) {
+            if (pendingMaterialScene == null) pendingMaterialSinceMs = nowMs
+            pendingMaterialScene = scene
+            pendingMaterialShowGrid = showGrid
+            return
+        }
+        if (materialOnly && pendingMaterialScene != null && nowMs - pendingMaterialSinceMs < MATERIAL_REBUILD_DEBOUNCE_MS) {
+            pendingMaterialScene = scene
+            pendingMaterialShowGrid = showGrid
+            return
+        }
+        pendingMaterialScene = null
+        rebuildSceneAsset(scene, showGrid, nowMs, structSig, geometrySig)
+    }
 
-        val transSig = computeTransformSignature(scene)
-        if (transSig != lastTransformSignature) {
-            lastTransformSignature = transSig
-            if (currentAsset == null) return
-            val tm = engine.transformManager
-            tm.openLocalTransformTransaction()
-            try {
-                for (node in scene.nodes) {
-                    if (!node.visible) continue
-                    val entity = nodeEntityById[node.id] ?: 0
-                    if (entity != 0 && tm.hasComponent(entity)) {
-                        val ti = tm.getInstance(entity)
-                        tm.setTransform(ti, node.transform.toMatrix().m)
-                    }
+    private fun rebuildSceneAsset(
+        scene: StudioScene,
+        showGrid: Boolean,
+        nowMs: Long,
+        structSig: Int = computeStructureSignature(scene, showGrid),
+        geometrySig: Int = computeGeometrySignature(scene, showGrid)
+    ) {
+        if (structSig == lastFailedSignature && nowMs - lastRebuildAttemptMs < REBUILD_RETRY_MS) return
+        lastRebuildAttemptMs = nowMs
+        pendingMaterialScene = null
+        var newAsset: FilamentAsset? = null
+        val result = runCatching {
+            val glbBytes = ModelExchange.exportGlbToBytes(
+                scene = scene,
+                useNodeIdsAsNames = true,
+                includeStudioGrid = showGrid,
+                context = appContext,
+                onTextureFailure = { uri ->
+                    lastTextureFailureUri = uri
+                    Log.w(FILAMENT_TAG, "Texture could not be read: $uri")
                 }
-            } finally {
-                tm.commitLocalTransformTransaction()
+            )
+            check(glbBytes.isNotEmpty()) { "Empty GLB export" }
+            val asset = assetLoader.createAsset(ByteBuffer.wrap(glbBytes))
+                ?: error("Filament asset creation failed")
+            newAsset = asset
+            resourceLoader.loadResources(asset)
+            asset.releaseSourceData()
+            val gridEntity = asset.getFirstEntityByName("__ROMODEL_FLOOR_GRID__")
+            val rm = engine.renderableManager
+            val nodeByEntity = HashMap<Int, com.logosforgestudios.romodel.engine.scene.SceneNode>()
+            val entityByNodeId = HashMap<String, Int>()
+            for (n in scene.nodes) {
+                val ent = asset.getFirstEntityByName(n.id)
+                if (ent != 0) {
+                    nodeByEntity[ent] = n
+                    entityByNodeId[n.id] = ent
+                }
             }
+            for (ent in asset.entities) {
+                if (rm.hasComponent(ent)) {
+                    val ri = rm.getInstance(ent)
+                    val isGrid = ent == gridEntity
+                    val nodeMat = nodeByEntity[ent]?.material?.sanitized()
+                    val blend = nodeMat?.alphaMode == com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode.BLEND
+                    rm.setCastShadows(ri, !isGrid && !blend && (nodeMat?.castShadows ?: true))
+                    rm.setReceiveShadows(ri, !isGrid && (nodeMat?.receiveShadows ?: true))
+                }
+            }
+            filamentScene.addEntities(asset.entities)
+            currentAsset?.let { oldAsset ->
+                filamentScene.removeEntities(oldAsset.entities)
+                assetLoader.destroyAsset(oldAsset)
+            }
+            currentAsset = asset
+            newAsset = null
+            nodeEntityById = entityByNodeId
+            lastStructureSignature = structSig
+            lastGeometrySignature = geometrySig
+            lastTransformSignature = computeTransformSignature(scene)
+            lastFailedSignature = Int.MIN_VALUE
+        }
+        result.onFailure { err ->
+            lastFailedSignature = structSig
+            newAsset?.let { leaked ->
+                runCatching { filamentScene.removeEntities(leaked.entities) }
+                runCatching { assetLoader.destroyAsset(leaked) }
+            }
+            Log.w(FILAMENT_TAG, "Scene rebuild failed, keeping last good scene: ${err.message}")
+        }
+    }
+
+    private fun applyShadowFlags(scene: StudioScene) {
+        val rm = engine.renderableManager
+        for (node in scene.nodes) {
+            if (!node.visible || node.type != NodeType.MESH) continue
+            val entity = nodeEntityById[node.id] ?: 0
+            if (entity != 0 && rm.hasComponent(entity)) {
+                val ri = rm.getInstance(entity)
+                val material = node.material.sanitized()
+                val blend = material.alphaMode == com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode.BLEND
+                rm.setCastShadows(ri, !blend && material.castShadows)
+                rm.setReceiveShadows(ri, material.receiveShadows)
+            }
+        }
+    }
+
+    private fun syncTransformsIfNeeded(scene: StudioScene) {
+        val transSig = computeTransformSignature(scene)
+        if (transSig == lastTransformSignature) return
+        lastTransformSignature = transSig
+        if (currentAsset == null) return
+        val tm = engine.transformManager
+        tm.openLocalTransformTransaction()
+        try {
+            for (node in scene.nodes) {
+                if (!node.visible) continue
+                val entity = nodeEntityById[node.id] ?: 0
+                if (entity != 0 && tm.hasComponent(entity)) {
+                    val ti = tm.getInstance(entity)
+                    tm.setTransform(ti, node.transform.toMatrix().m)
+                }
+            }
+        } finally {
+            tm.commitLocalTransformTransaction()
         }
     }
 
@@ -1416,7 +1495,19 @@ private class FilamentSession private constructor(
         return if (c <= 0.04045f) c / 12.92f else Math.pow(((c + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
     }
 
-    private fun computeStructureSignature(scene: StudioScene, showGrid: Boolean): Int {
+    private fun meshGeometryHash(mesh: com.logosforgestudios.romodel.engine.scene.MeshData): Int {
+        meshGeometryHashCache[mesh]?.let { return it }
+        var h = mesh.vertices.contentHashCode()
+        h = h * 31 + mesh.normals.contentHashCode()
+        h = h * 31 + mesh.uvs.contentHashCode()
+        h = h * 31 + mesh.indices.contentHashCode()
+        h = h * 31 + (mesh.vertexColors?.contentHashCode() ?: 0)
+        if (meshGeometryHashCache.size > 512) meshGeometryHashCache.clear()
+        meshGeometryHashCache[mesh] = h
+        return h
+    }
+
+    private fun computeGeometrySignature(scene: StudioScene, showGrid: Boolean): Int {
         var h = if (showGrid) 1009 else 37
         h = h * 31 + scene.nodes.size
         for (node in scene.nodes) {
@@ -1425,14 +1516,22 @@ private class FilamentSession private constructor(
             h = h * 31 + node.type.ordinal
             h = h * 31 + (node.parentId?.hashCode() ?: 0)
             if (node.type == NodeType.MESH) {
-                h = h * 31 + node.material.hashCode()
                 val mesh = node.mesh
-                if (mesh != null) {
-                    h = h * 31 + mesh.vertices.size
-                    h = h * 31 + mesh.indices.size
-                    h = h * 31 + mesh.vertices.contentHashCode()
-                }
+                if (mesh != null) h = h * 31 + meshGeometryHash(mesh)
             }
+        }
+        return h
+    }
+
+    private fun computeStructureSignature(scene: StudioScene, showGrid: Boolean): Int {
+        var h = computeGeometrySignature(scene, showGrid)
+        for (node in scene.nodes) {
+            if (!node.visible || node.type != NodeType.MESH) continue
+            h = h * 31 + node.material.sanitized().copy(
+                name = "",
+                castShadows = true,
+                receiveShadows = true
+            ).hashCode()
         }
         return h
     }

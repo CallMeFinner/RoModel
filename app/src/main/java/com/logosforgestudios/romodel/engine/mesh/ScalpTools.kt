@@ -165,11 +165,18 @@ object ScalpTools {
                     outColors[newIdx * colorComps + c] = mesh.vertexColors[src * colorComps + c]
                 }
             }
-            outDensity[newIdx] = 1f
+            outDensity[newIdx] = if (mesh.hairDensity == null) {
+                1f
+            } else {
+                mesh.hairDensity.getOrNull(src)?.let {
+                    if (it.isFinite()) it.coerceIn(0f, 1f) else 0f
+                } ?: 0f
+            }
             mesh.weights[src]?.let { list ->
                 if (list.isNotEmpty()) outWeights[newIdx] = list.map { it.copy() }
             }
         }
+        SculptTools.syncCoincidentValues(outVertices, outDensity, 0)
         return MeshData(
             vertices = outVertices,
             normals = outNormals,

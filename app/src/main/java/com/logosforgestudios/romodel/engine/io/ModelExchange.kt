@@ -12,6 +12,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.logosforgestudios.romodel.engine.scene.MaterialAlphaMode
 import com.logosforgestudios.romodel.engine.scene.MaterialData
+import com.logosforgestudios.romodel.engine.scene.MaterialMath
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.NodeType
 import com.logosforgestudios.romodel.engine.scene.SceneNode
@@ -47,6 +48,26 @@ object ModelExchange {
     private const val GL_ELEMENT_ARRAY_BUFFER = 34963
     private const val GL_UNSIGNED_INT = 5125
     private const val GL_FLOAT = 5126
+
+    private val textureBytesCache = LinkedHashMap<String, ByteArray>(32, 0.75f, true)
+    private var textureBytesCacheSize = 0L
+
+    @Synchronized
+    private fun cachedTextureBytes(key: String): ByteArray? = textureBytesCache[key]
+
+    @Synchronized
+    private fun cacheTextureBytes(key: String, bytes: ByteArray) {
+        if (bytes.size > 8 * 1024 * 1024) return
+        textureBytesCache.remove(key)?.let { textureBytesCacheSize -= it.size }
+        textureBytesCache[key] = bytes
+        textureBytesCacheSize += bytes.size
+        val iterator = textureBytesCache.entries.iterator()
+        while (textureBytesCacheSize > 32L * 1024 * 1024 && iterator.hasNext()) {
+            val entry = iterator.next()
+            textureBytesCacheSize -= entry.value.size
+            iterator.remove()
+        }
+    }
 
 
     fun importObj(stream: InputStream, name: String): MeshData {
@@ -203,7 +224,8 @@ object ModelExchange {
         objBuilder.append("# Scene: ").append(scene.metadata.name).append('\n')
         objBuilder.append("mtllib ").append(mtlFile.name).append('\n')
 
-        val writtenMaterials = HashSet<String>()
+        val writtenMaterials = HashMap<MaterialData, String>()
+        val usedMaterialNames = HashSet<String>()
         var vertexOffset = 1
         var uvOffset = 1
         var normalOffset = 1
@@ -212,10 +234,17 @@ object ModelExchange {
             val mesh = node.mesh ?: continue
             val world = worldMatrices[node.id] ?: Mat4.identity()
             val normalMat = computeNormalMatrix(world)
-            val matName = sanitizeObjIdentifier(node.material.name.ifBlank { "Material_$nodeIdx" })
-
-            if (writtenMaterials.add(matName)) {
-                appendMtlEntry(mtlBuilder, matName, node.material)
+            val cleanMaterial = node.material.sanitized()
+            val matName = writtenMaterials.getOrPut(cleanMaterial) {
+                val baseName = sanitizeObjIdentifier(cleanMaterial.name.ifBlank { "Material_$nodeIdx" })
+                var candidate = baseName
+                var suffix = 2
+                while (!usedMaterialNames.add(candidate)) {
+                    candidate = "${baseName}_$suffix"
+                    suffix++
+                }
+                appendMtlEntry(mtlBuilder, candidate, cleanMaterial)
+                candidate
             }
 
             objBuilder.append("\no ").append(sanitizeObjIdentifier(node.name.ifBlank { "Mesh_$nodeIdx" })).append('\n')
@@ -363,9 +392,20 @@ object ModelExchange {
     }
 
 
-    fun exportGlb(scene: StudioScene, outFile: File): File {
+    fun exportGlb(
+        scene: StudioScene,
+        outFile: File,
+        context: Context? = null,
+        onTextureFailure: ((String) -> Unit)? = null
+    ): File {
         ensureParentDir(outFile)
-        val bytes = exportGlbToBytes(scene, useNodeIdsAsNames = false, includeStudioGrid = false)
+        val bytes = exportGlbToBytes(
+            scene = scene,
+            useNodeIdsAsNames = false,
+            includeStudioGrid = false,
+            context = context,
+            onTextureFailure = onTextureFailure
+        )
         BufferedOutputStream(FileOutputStream(outFile)).use { out ->
             out.write(bytes)
         }
@@ -377,7 +417,8 @@ object ModelExchange {
         scene: StudioScene,
         useNodeIdsAsNames: Boolean = false,
         includeStudioGrid: Boolean = false,
-        context: Context? = null
+        context: Context? = null,
+        onTextureFailure: ((String) -> Unit)? = null
     ): ByteArray {
         val binStream = ByteArrayOutputStream(8192)
         val bufferViews = JSONArray()
@@ -390,6 +431,7 @@ object ModelExchange {
         val nodesJson = JSONArray()
         val textureCache = HashMap<String, Int>()
         var usesUnlit = includeStudioGrid
+        var usesEmissiveStrength = false
 
         fun appendBufferView(rawBytes: ByteArray, target: Int?): Int {
 
@@ -447,8 +489,14 @@ object ModelExchange {
         }
 
         fun loadImagePngBytes(uriStr: String?, maxDim: Int = 1024): Pair<ByteArray, String>? {
-            if (uriStr.isNullOrBlank() || context == null) return null
-            return runCatching {
+            if (uriStr.isNullOrBlank()) return null
+            if (context == null) {
+                onTextureFailure?.invoke(uriStr)
+                return null
+            }
+            val cacheKey = "IMG|$maxDim|$uriStr"
+            cachedTextureBytes(cacheKey)?.let { return it to "image/png" }
+            val loaded = runCatching {
                 val uri = Uri.parse(uriStr)
                 val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: return@runCatching null
@@ -473,6 +521,12 @@ object ModelExchange {
                 scaled.recycle()
                 baos.toByteArray() to "image/png"
             }.getOrNull()
+            if (loaded == null) {
+                onTextureFailure?.invoke(uriStr)
+            } else {
+                cacheTextureBytes(cacheKey, loaded.first)
+            }
+            return loaded
         }
 
         fun embedTextureFromUri(uriStr: String?): Int? {
@@ -494,16 +548,28 @@ object ModelExchange {
             return texIdx
         }
 
-        fun embedMetallicRoughnessPacked(roughUri: String?, metalUri: String?, baseRough: Float, baseMetal: Float): Int? {
+        fun embedMetallicRoughnessPacked(roughUri: String?, metalUri: String?): Int? {
             if (roughUri.isNullOrBlank() && metalUri.isNullOrBlank()) return null
-            if (context == null) return null
-            val key = "MR|${roughUri.orEmpty()}|${metalUri.orEmpty()}|$baseRough|$baseMetal"
+            if (context == null) {
+                listOfNotNull(roughUri, metalUri).forEach { onTextureFailure?.invoke(it) }
+                return null
+            }
+            val key = "MR|${roughUri.orEmpty()}|${metalUri.orEmpty()}"
             textureCache[key]?.let { return it }
-            val packedBytes = runCatching {
+            val cachedPacked = cachedTextureBytes(key)
+            val packedBytes = cachedPacked ?: runCatching {
                 fun decodeBmp(uriStr: String?): Bitmap? {
                     if (uriStr.isNullOrBlank()) return null
                     val raw = context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { it.readBytes() } ?: return null
-                    val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                    var sample = 1
+                    while ((bounds.outWidth / sample) > 2048 || (bounds.outHeight / sample) > 2048) sample *= 2
+                    val opts = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inSampleSize = sample
+                    }
                     return BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
                 }
                 val rBmp = decodeBmp(roughUri)
@@ -517,8 +583,8 @@ object ModelExchange {
                 val rPx = if (rScaled != null) IntArray(n).also { rScaled.getPixels(it, 0, targetW, 0, 0, targetW, targetH); rScaled.recycle() } else null
                 val mPx = if (mScaled != null) IntArray(n).also { mScaled.getPixels(it, 0, targetW, 0, 0, targetW, targetH); mScaled.recycle() } else null
                 val outPx = IntArray(n)
-                val defG = (baseRough.coerceIn(0f, 1f) * 255f).toInt()
-                val defB = (baseMetal.coerceIn(0f, 1f) * 255f).toInt()
+                val defG = 255
+                val defB = 255
                 for (i in 0 until n) {
                     val g = if (rPx != null) ((rPx[i] shr 8) and 0xFF) else defG
                     val b = if (mPx != null) (mPx[i] and 0xFF) else defB
@@ -529,7 +595,12 @@ object ModelExchange {
                 outBmp.compress(Bitmap.CompressFormat.PNG, 92, baos)
                 outBmp.recycle()
                 baos.toByteArray()
-            }.getOrNull() ?: return null
+            }.getOrNull()
+            if (packedBytes == null) {
+                listOfNotNull(roughUri, metalUri).forEach { onTextureFailure?.invoke(it) }
+                return null
+            }
+            cacheTextureBytes(key, packedBytes)
             val bvIdx = appendBufferView(packedBytes, null)
             val imgIdx = imagesJson.length()
             imagesJson.put(JSONObject().apply {
@@ -566,10 +637,11 @@ object ModelExchange {
             var gltfMeshIndex: Int? = null
             val mesh = node.mesh
             if (node.type == NodeType.MESH && mesh != null && mesh.vertexCount > 0 && mesh.triangleCount > 0) {
-                val mat = node.material
+                val mat = node.material.sanitized()
                 if (mat.unshaded) usesUnlit = true
+                if (mat.emissiveStrength > 1f && !mat.unshaded) usesEmissiveStrength = true
                 val albedoTexIdx = embedTextureFromUri(mat.albedoTextureUri)
-                val mrTexIdx = embedMetallicRoughnessPacked(mat.roughnessTextureUri, mat.metallicTextureUri, mat.roughness, mat.metallic)
+                val mrTexIdx = embedMetallicRoughnessPacked(mat.roughnessTextureUri, mat.metallicTextureUri)
                 val normalTexIdx = embedTextureFromUri(mat.normalTextureUri)
                 val aoTexIdx = embedTextureFromUri(mat.aoTextureUri)
                 val emissiveTexIdx = embedTextureFromUri(mat.emissiveTextureUri)
@@ -618,6 +690,31 @@ object ModelExchange {
                 val uvBv = appendBufferView(floatsToLittleEndianBytes(uvArray), GL_ARRAY_BUFFER)
                 val uvAcc = appendAccessor(uvBv, GL_FLOAT, vCount, "VEC2")
 
+                val colorComps = when {
+                    mesh.vertexColors != null && mesh.vertexColors.size == vCount * 4 -> 4
+                    mesh.vertexColors != null && mesh.vertexColors.size == vCount * 3 -> 3
+                    else -> 0
+                }
+                val cleanColors = if (colorComps > 0 && mesh.vertexColors != null) {
+                    FloatArray(vCount * 4) { index ->
+                        val vertex = index / 4
+                        val component = index % 4
+                        if (component >= colorComps) {
+                            1f
+                        } else {
+                            val value = mesh.vertexColors[vertex * colorComps + component]
+                            if (value.isFinite()) value.coerceIn(0f, 1f) else if (component == 3) 1f else 0f
+                        }
+                    }
+                } else {
+                    null
+                }
+                val colorAcc = if (cleanColors != null && cleanColors.any { it < 0.999f }) {
+                    val colorBv = appendBufferView(floatsToLittleEndianBytes(cleanColors), GL_ARRAY_BUFFER)
+                    appendAccessor(colorBv, GL_FLOAT, vCount, "VEC4")
+                } else {
+                    null
+                }
                 val idxBv = appendBufferView(intsToLittleEndianBytes(mesh.indices), GL_ELEMENT_ARRAY_BUFFER)
                 val idxAcc = appendAccessor(idxBv, GL_UNSIGNED_INT, mesh.indices.size, "SCALAR")
 
@@ -626,6 +723,7 @@ object ModelExchange {
                         put("POSITION", posAcc)
                         put("NORMAL", normAcc)
                         put("TEXCOORD_0", uvAcc)
+                        if (colorAcc != null) put("COLOR_0", colorAcc)
                     })
                     put("indices", idxAcc)
                     put("material", matIndex)
@@ -788,9 +886,10 @@ object ModelExchange {
                 }))
             }
             if (animationsJson.length() > 0) put("animations", animationsJson)
-            if (usesUnlit) {
-                put("extensionsUsed", JSONArray().put("KHR_materials_unlit"))
-            }
+            val extensionsUsed = JSONArray()
+            if (usesUnlit) extensionsUsed.put("KHR_materials_unlit")
+            if (usesEmissiveStrength) extensionsUsed.put("KHR_materials_emissive_strength")
+            if (extensionsUsed.length() > 0) put("extensionsUsed", extensionsUsed)
         }
 
         val rawJsonBytes = gltfRoot.toString().toByteArray(Charsets.UTF_8)
@@ -992,15 +1091,16 @@ object ModelExchange {
                         ((r * 255f).roundToInt() shl 16) or
                         ((g * 255f).roundToInt() shl 8) or
                         (b * 255f).roundToInt()
-                    val transparency = (1.0f - node.material.opacity).coerceIn(0f, 1f)
+                    val transparency = (1.0f - node.material.sanitized().let { it.opacity * it.baseColor[3] }).coerceIn(0f, 1f)
                     val reflectance = (node.material.metallic * 0.5f).coerceIn(0f, 1f)
                     val materialEnum = mapMaterialToRobloxEnum(node.material)
 
-                    sb.append("    <Item class=\"Part\" referent=\"").append(nextRef()).append("\">\n")
+                    sb.append("    <Item class=\"MeshPart\" referent=\"").append(nextRef()).append("\">\n")
                     sb.append("      <Properties>\n")
                     sb.append("        <string name=\"Name\">").append(xmlEscape(node.name)).append("</string>\n")
                     sb.append("        <bool name=\"Anchored\">true</bool>\n")
                     sb.append("        <bool name=\"CanCollide\">true</bool>\n")
+                    sb.append("        <bool name=\"CastShadow\">").append(node.material.sanitized().castShadows).append("</bool>\n")
                     sb.append("        <Color3uint8 name=\"Color3uint8\">").append(colorUint8.toUInt()).append("</Color3uint8>\n")
                     sb.append("        <float name=\"Transparency\">").append(fmt(transparency)).append("</float>\n")
                     sb.append("        <float name=\"Reflectance\">").append(fmt(reflectance)).append("</float>\n")
@@ -1011,6 +1111,9 @@ object ModelExchange {
                     sb.append("          <Z>").append(fmt(sizeZ)).append("</Z>\n")
                     sb.append("        </Vector3>\n")
                     appendRbxCFrame(sb, "        ", "CFrame", worldCenter, rotOnly)
+                    sb.append("        <BinaryString name=\"MeshData\">").append(encodeRobloxMeshV2(mesh)).append("</BinaryString>\n")
+                    sb.append("        <int name=\"LODLevel\">0</int>\n")
+                    sb.append("        <bool name=\"DoubleSided\">").append(node.material.sanitized().doubleSided).append("</bool>\n")
                     sb.append("      </Properties>\n")
                     sb.append("    </Item>\n")
                 }
@@ -1075,131 +1178,199 @@ object ModelExchange {
     fun exportRbxm(scene: StudioScene, outFile: File): File {
         ensureParentDir(outFile)
         val worldMatrices = computeAllWorldMatrices(scene)
-        var referentCounter = 1
-        fun nextRef(): String = "RBXM${referentCounter++}"
-
-        val sb = StringBuilder(16384)
-        sb.append("<roblox xmlns:xmime=\"http://www.w3.org/2005/05/xmlmime\" ")
-            .append("xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" ")
-            .append("xsi:noNamespaceSchemaLocation=\"http://www.roblox.com/roblox.xsd\" version=\"4\">\n")
-        sb.append("  <External>null</External>\n")
-        sb.append("  <External>nil</External>\n")
-        sb.append("  <Item class=\"Model\" referent=\"").append(nextRef()).append("\">\n")
-        sb.append("    <Properties>\n")
-        sb.append("      <string name=\"Name\">").append(xmlEscape(scene.metadata.name)).append("</string>\n")
-        sb.append("    </Properties>\n")
+        val instances = ArrayList<RbxBinaryInstance>()
+        instances.add(
+            RbxBinaryInstance(
+                className = "Model",
+                parentIndex = -1,
+                properties = listOf("Name" to RbxBinaryValue.Text(scene.metadata.name))
+            )
+        )
 
         for (node in scene.nodes) {
             if (!node.visible) continue
             val world = worldMatrices[node.id] ?: Mat4.identity()
-
             when (node.type) {
                 NodeType.MESH -> {
                     val mesh = node.mesh ?: continue
                     val aabb = mesh.computeAABB()
-                    val localCenter = aabb.center
-                    val worldCenter = world.transformPoint(localCenter)
+                    val worldCenter = world.transformPoint(aabb.center)
                     val rotOnly = extractNormalizedRotation3x3(world)
-
+                    val material = node.material.sanitized()
                     val sx = abs(node.transform.scale.x).coerceAtLeast(0.05f)
                     val sy = abs(node.transform.scale.y).coerceAtLeast(0.05f)
                     val sz = abs(node.transform.scale.z).coerceAtLeast(0.05f)
-                    val sizeX = (aabb.size.x * sx).coerceAtLeast(0.05f)
-                    val sizeY = (aabb.size.y * sy).coerceAtLeast(0.05f)
-                    val sizeZ = (aabb.size.z * sz).coerceAtLeast(0.05f)
-
-                    val r = node.material.baseColor.getOrElse(0) { 0.78f }.coerceIn(0f, 1f)
-                    val g = node.material.baseColor.getOrElse(1) { 0.80f }.coerceIn(0f, 1f)
-                    val b = node.material.baseColor.getOrElse(2) { 0.84f }.coerceIn(0f, 1f)
-                    val transparency = (1f - node.material.opacity).coerceIn(0f, 1f)
-                    val colorUint8 = (0xFF shl 24) or
-                            ((r * 255f).roundToInt() shl 16) or
-                            ((g * 255f).roundToInt() shl 8) or
-                            (b * 255f).roundToInt()
-
-
-                    val meshBase64 = encodeRobloxMeshV2(mesh)
-
-                    sb.append("    <Item class=\"MeshPart\" referent=\"").append(nextRef()).append("\">\n")
-                    sb.append("      <Properties>\n")
-                    sb.append("        <string name=\"Name\">").append(xmlEscape(node.name)).append("</string>\n")
-                    sb.append("        <bool name=\"Anchored\">true</bool>\n")
-                    sb.append("        <bool name=\"CanCollide\">true</bool>\n")
-                    sb.append("        <Color3uint8 name=\"Color3uint8\">").append(colorUint8.toUInt()).append("</Color3uint8>\n")
-                    sb.append("        <float name=\"Transparency\">").append(fmt(transparency)).append("</float>\n")
-                    sb.append("        <token name=\"Material\">").append(mapMaterialToRobloxEnum(node.material)).append("</token>\n")
-                    sb.append("        <Vector3 name=\"size\">\n")
-                    sb.append("          <X>").append(fmt(sizeX)).append("</X>\n")
-                    sb.append("          <Y>").append(fmt(sizeY)).append("</Y>\n")
-                    sb.append("          <Z>").append(fmt(sizeZ)).append("</Z>\n")
-                    sb.append("        </Vector3>\n")
-                    appendRbxCFrame(sb, "        ", "CFrame", worldCenter, rotOnly)
-                    sb.append("        <BinaryString name=\"MeshData\">").append(meshBase64).append("</BinaryString>\n")
-                    sb.append("        <int name=\"LODLevel\">0</int>\n")
-                    sb.append("        <bool name=\"DoubleSided\">").append(node.material.doubleSided).append("</bool>\n")
-                    sb.append("      </Properties>\n")
-                    sb.append("    </Item>\n")
+                    val size = Vec3(
+                        (aabb.size.x * sx).coerceAtLeast(0.05f),
+                        (aabb.size.y * sy).coerceAtLeast(0.05f),
+                        (aabb.size.z * sz).coerceAtLeast(0.05f)
+                    )
+                    val r = material.baseColor.getOrElse(0) { 0.78f }.coerceIn(0f, 1f)
+                    val g = material.baseColor.getOrElse(1) { 0.80f }.coerceIn(0f, 1f)
+                    val b = material.baseColor.getOrElse(2) { 0.84f }.coerceIn(0f, 1f)
+                    val transparency = (1f - material.opacity * material.baseColor[3]).coerceIn(0f, 1f)
+                    instances.add(
+                        RbxBinaryInstance(
+                            className = "MeshPart",
+                            parentIndex = 0,
+                            properties = listOf(
+                                "Name" to RbxBinaryValue.Text(node.name),
+                                "Anchored" to RbxBinaryValue.Bool(true),
+                                "CanCollide" to RbxBinaryValue.Bool(true),
+                                "CastShadow" to RbxBinaryValue.Bool(material.castShadows),
+                                "Color3uint8" to RbxBinaryValue.Color3Uint8Value(
+                                    (r * 255f).roundToInt(),
+                                    (g * 255f).roundToInt(),
+                                    (b * 255f).roundToInt()
+                                ),
+                                "Transparency" to RbxBinaryValue.Float32(transparency),
+                                "Reflectance" to RbxBinaryValue.Float32(
+                                    (material.metallic * 0.5f).coerceIn(0f, 1f)
+                                ),
+                                "Material" to RbxBinaryValue.EnumToken(mapMaterialToRobloxEnum(material)),
+                                "Size" to RbxBinaryValue.Vector3Value(size),
+                                "CFrame" to RbxBinaryValue.CFrameValue(worldCenter, rotOnly),
+                                "MeshData" to RbxBinaryValue.Binary(encodeRobloxMeshV2Bytes(mesh)),
+                                "LODLevel" to RbxBinaryValue.Int32(0),
+                                "DoubleSided" to RbxBinaryValue.Bool(material.doubleSided)
+                            )
+                        )
+                    )
                 }
-
                 NodeType.LIGHT -> {
-
                     val light = node.light ?: continue
                     val pos = world.transformPoint(Vec3.ZERO)
                     val rotOnly = extractNormalizedRotation3x3(world)
-                    val lightClass = when (light.kind) {
-                        LightKind.SPOT -> "SpotLight"
-                        else -> "PointLight"
-                    }
-                    val lr = light.color.getOrElse(0) { 1f }.coerceIn(0f, 1f)
-                    val lg = light.color.getOrElse(1) { 1f }.coerceIn(0f, 1f)
-                    val lb = light.color.getOrElse(2) { 1f }.coerceIn(0f, 1f)
-
-                    sb.append("    <Item class=\"Part\" referent=\"").append(nextRef()).append("\">\n")
-                    sb.append("      <Properties>\n")
-                    sb.append("        <string name=\"Name\">").append(xmlEscape("${node.name}_Anchor")).append("</string>\n")
-                    sb.append("        <bool name=\"Anchored\">true</bool>\n")
-                    sb.append("        <bool name=\"CanCollide\">false</bool>\n")
-                    sb.append("        <float name=\"Transparency\">1</float>\n")
-                    sb.append("        <Vector3 name=\"size\"><X>0.2</X><Y>0.2</Y><Z>0.2</Z></Vector3>\n")
-                    appendRbxCFrame(sb, "        ", "CFrame", pos, rotOnly)
-                    sb.append("      </Properties>\n")
-                    sb.append("      <Item class=\"").append(lightClass).append("\" referent=\"").append(nextRef()).append("\">\n")
-                    sb.append("        <Properties>\n")
-                    sb.append("          <string name=\"Name\">").append(xmlEscape(node.name)).append("</string>\n")
-                    sb.append("          <float name=\"Brightness\">").append(fmt(light.intensity)).append("</float>\n")
-                    sb.append("          <float name=\"Range\">").append(fmt(light.range.coerceIn(1f, 60f))).append("</float>\n")
-                    sb.append("          <bool name=\"Shadows\">").append(light.castShadows).append("</bool>\n")
-                    sb.append("          <Color3 name=\"Color\"><R>").append(fmt(lr))
-                        .append("</R><G>").append(fmt(lg))
-                        .append("</G><B>").append(fmt(lb)).append("</B></Color3>\n")
+                    val anchorIndex = instances.size
+                    instances.add(
+                        RbxBinaryInstance(
+                            className = "Part",
+                            parentIndex = 0,
+                            properties = listOf(
+                                "Name" to RbxBinaryValue.Text("${node.name}_Anchor"),
+                                "Anchored" to RbxBinaryValue.Bool(true),
+                                "CanCollide" to RbxBinaryValue.Bool(false),
+                                "Transparency" to RbxBinaryValue.Float32(1f),
+                                "Size" to RbxBinaryValue.Vector3Value(Vec3(0.2f, 0.2f, 0.2f)),
+                                "CFrame" to RbxBinaryValue.CFrameValue(pos, rotOnly)
+                            )
+                        )
+                    )
+                    val lightProperties = ArrayList<Pair<String, RbxBinaryValue>>()
+                    lightProperties.add("Name" to RbxBinaryValue.Text(node.name))
+                    lightProperties.add("Brightness" to RbxBinaryValue.Float32(light.intensity))
+                    lightProperties.add(
+                        "Range" to RbxBinaryValue.Float32(light.range.coerceIn(1f, 60f))
+                    )
+                    lightProperties.add("Shadows" to RbxBinaryValue.Bool(light.castShadows))
+                    lightProperties.add(
+                        "Color" to RbxBinaryValue.Color3Value(
+                            light.color.getOrElse(0) { 1f }.coerceIn(0f, 1f),
+                            light.color.getOrElse(1) { 1f }.coerceIn(0f, 1f),
+                            light.color.getOrElse(2) { 1f }.coerceIn(0f, 1f)
+                        )
+                    )
                     if (light.kind == LightKind.SPOT) {
-                        sb.append("          <float name=\"Angle\">")
-                            .append(fmt(light.spotOuterAngleDeg.coerceIn(1f, 180f)))
-                            .append("</float>\n")
+                        lightProperties.add(
+                            "Angle" to RbxBinaryValue.Float32(
+                                light.spotOuterAngleDeg.coerceIn(1f, 180f)
+                            )
+                        )
                     }
-                    sb.append("        </Properties>\n")
-                    sb.append("      </Item>\n")
-                    sb.append("    </Item>\n")
+                    instances.add(
+                        RbxBinaryInstance(
+                            className = if (light.kind == LightKind.SPOT) "SpotLight" else "PointLight",
+                            parentIndex = anchorIndex,
+                            properties = lightProperties
+                        )
+                    )
                 }
-
                 else -> Unit
             }
         }
 
-
         for (clip in scene.clips) {
-            appendRbxKeyframeSequence(sb, scene, clip, ::nextRef)
+            appendRbxBinaryKeyframeSequence(instances, scene, clip)
         }
 
-        sb.append("  </Item>\n")
-        sb.append("</roblox>\n")
-
-        outFile.writeText(sb.toString(), Charsets.UTF_8)
+        outFile.writeBytes(RbxBinaryWriter.encode(instances))
         return outFile
     }
 
+    private fun appendRbxBinaryKeyframeSequence(
+        instances: MutableList<RbxBinaryInstance>,
+        scene: StudioScene,
+        clip: AnimationClip
+    ) {
+        val nodeById = scene.nodes.associateBy { it.id }
+        val timeSet = sortedSetOf<Float>()
+        for (track in clip.tracks) {
+            for (kf in track.keyframes) timeSet.add(kf.timeSec)
+        }
+        if (timeSet.isEmpty()) timeSet.add(0f)
+        val sequenceIndex = instances.size
+        instances.add(
+            RbxBinaryInstance(
+                className = "KeyframeSequence",
+                parentIndex = 0,
+                properties = listOf(
+                    "Name" to RbxBinaryValue.Text(clip.name),
+                    "Loop" to RbxBinaryValue.Bool(clip.loop),
+                    "Priority" to RbxBinaryValue.EnumToken(2)
+                )
+            )
+        )
+        for (timeSec in timeSet) {
+            val keyframeIndex = instances.size
+            instances.add(
+                RbxBinaryInstance(
+                    className = "Keyframe",
+                    parentIndex = sequenceIndex,
+                    properties = listOf(
+                        "Name" to RbxBinaryValue.Text("Keyframe"),
+                        "Time" to RbxBinaryValue.Float32(timeSec)
+                    )
+                )
+            )
+            val tracksByNode = clip.tracks.groupBy { it.nodeId }
+            for ((nodeId, nodeTracks) in tracksByNode) {
+                val nodeName = nodeById[nodeId]?.name ?: nodeId
+                var pos = Vec3.ZERO
+                var rotDeg = Vec3.ZERO
+                var easing = EasingType.LINEAR
+                for (track in nodeTracks) {
+                    val kf = track.keyframes.minByOrNull { abs(it.timeSec - timeSec) } ?: continue
+                    easing = kf.easing
+                    when (track.property.lowercase()) {
+                        "position", "translation" -> pos = kf.value
+                        "rotation", "rotationdeg" -> rotDeg = kf.value
+                    }
+                }
+                val rotMat = Quat.fromEulerDegrees(rotDeg.x, rotDeg.y, rotDeg.z).toMat4()
+                val rot3x3 = extractNormalizedRotation3x3(rotMat)
+                val (easingStyle, easingDir) = mapEasingToRobloxTokens(easing)
+                instances.add(
+                    RbxBinaryInstance(
+                        className = "Pose",
+                        parentIndex = keyframeIndex,
+                        properties = listOf(
+                            "Name" to RbxBinaryValue.Text(nodeName),
+                            "Weight" to RbxBinaryValue.Float32(1f),
+                            "EasingStyle" to RbxBinaryValue.EnumToken(easingStyle),
+                            "EasingDirection" to RbxBinaryValue.EnumToken(easingDir),
+                            "CFrame" to RbxBinaryValue.CFrameValue(pos, rot3x3)
+                        )
+                    )
+                )
+            }
+        }
+    }
 
-    private fun encodeRobloxMeshV2(mesh: MeshData): String {
+
+    private fun encodeRobloxMeshV2(mesh: MeshData): String =
+        java.util.Base64.getEncoder().encodeToString(encodeRobloxMeshV2Bytes(mesh))
+
+    private fun encodeRobloxMeshV2Bytes(mesh: MeshData): ByteArray {
         val vCount = mesh.vertexCount
         val fCount = mesh.triangleCount
 
@@ -1230,13 +1401,14 @@ object ModelExchange {
 
         var t = 0
         while (t + 2 < mesh.indices.size) {
-            buf.putInt(mesh.indices[t])
-            buf.putInt(mesh.indices[t + 1])
-            buf.putInt(mesh.indices[t + 2])
+            for (k in 0 until 3) {
+                val index = mesh.indices[t + k]
+                buf.putInt(if (index in 0 until vCount) index else 0)
+            }
             t += 3
         }
 
-        return android.util.Base64.encodeToString(buf.array(), android.util.Base64.NO_WRAP)
+        return buf.array()
     }
 
     private fun collectExportableMeshNodes(scene: StudioScene): List<SceneNode> {
@@ -1472,26 +1644,25 @@ object ModelExchange {
         aoTexIdx: Int? = null,
         emissiveTexIdx: Int? = null
     ): JSONObject {
-        val r = mat.baseColor.getOrElse(0) { 0.8f }.coerceIn(0f, 1f)
-        val g = mat.baseColor.getOrElse(1) { 0.8f }.coerceIn(0f, 1f)
-        val b = mat.baseColor.getOrElse(2) { 0.8f }.coerceIn(0f, 1f)
-        val a = (mat.baseColor.getOrElse(3) { 1.0f } * mat.opacity).coerceIn(0f, 1f)
-        val er = (mat.emissiveColor.getOrElse(0) { 0f } * mat.emissiveStrength).coerceIn(0f, 1f)
-        val eg = (mat.emissiveColor.getOrElse(1) { 0f } * mat.emissiveStrength).coerceIn(0f, 1f)
-        val eb = (mat.emissiveColor.getOrElse(2) { 0f } * mat.emissiveStrength).coerceIn(0f, 1f)
-
-        val resolvedAlphaMode = when {
-            mat.alphaMode == MaterialAlphaMode.MASK -> "MASK"
-            mat.alphaMode == MaterialAlphaMode.BLEND || a < 0.999f -> "BLEND"
-            else -> "OPAQUE"
+        val clean = mat.sanitized()
+        val r = clean.baseColor[0]
+        val g = clean.baseColor[1]
+        val b = clean.baseColor[2]
+        val a = (clean.baseColor[3] * clean.opacity).coerceIn(0f, 1f)
+        val emissive = MaterialMath.emissiveFactor(clean, emissiveTexIdx != null)
+        val strength = MaterialMath.emissiveStrength(clean)
+        val (metallicFactor, roughnessFactor) = MaterialMath.metallicRoughnessFactors(clean)
+        val resolvedAlphaMode = when (clean.alphaMode) {
+            MaterialAlphaMode.MASK -> "MASK"
+            MaterialAlphaMode.BLEND -> "BLEND"
+            MaterialAlphaMode.OPAQUE -> "OPAQUE"
         }
-
         return JSONObject().apply {
-            put("name", mat.name)
-            put("doubleSided", mat.doubleSided)
+            put("name", clean.name)
+            put("doubleSided", clean.doubleSided)
             put("alphaMode", resolvedAlphaMode)
             if (resolvedAlphaMode == "MASK") {
-                put("alphaCutoff", mat.alphaCutoff.coerceIn(0f, 1f).toDouble())
+                put("alphaCutoff", clean.alphaCutoff.toDouble())
             }
             put("pbrMetallicRoughness", JSONObject().apply {
                 put("baseColorFactor", JSONArray().apply {
@@ -1500,8 +1671,8 @@ object ModelExchange {
                 if (albedoTexIdx != null) {
                     put("baseColorTexture", JSONObject().put("index", albedoTexIdx))
                 }
-                put("metallicFactor", if (metallicRoughnessTexIdx != null && !mat.metallicTextureUri.isNullOrBlank()) 1.0 else mat.metallic.coerceIn(0f, 1f).toDouble())
-                put("roughnessFactor", if (metallicRoughnessTexIdx != null && !mat.roughnessTextureUri.isNullOrBlank()) 1.0 else mat.roughness.coerceIn(0f, 1f).toDouble())
+                put("metallicFactor", metallicFactor.toDouble())
+                put("roughnessFactor", roughnessFactor.toDouble())
                 if (metallicRoughnessTexIdx != null) {
                     put("metallicRoughnessTexture", JSONObject().put("index", metallicRoughnessTexIdx))
                 }
@@ -1509,30 +1680,33 @@ object ModelExchange {
             if (normalTexIdx != null) {
                 put("normalTexture", JSONObject().apply {
                     put("index", normalTexIdx)
-                    put("scale", mat.normalScale.coerceIn(0f, 4f).toDouble())
+                    put("scale", clean.normalScale.toDouble())
                 })
             }
             if (aoTexIdx != null) {
                 put("occlusionTexture", JSONObject().apply {
                     put("index", aoTexIdx)
-                    put("strength", mat.aoStrength.coerceIn(0f, 1f).toDouble())
+                    put("strength", clean.aoStrength.toDouble())
                 })
             }
             if (emissiveTexIdx != null) {
                 put("emissiveTexture", JSONObject().put("index", emissiveTexIdx))
-                val f = mat.emissiveStrength.coerceIn(0.05f, 1f).toDouble()
-                put("emissiveFactor", JSONArray().apply {
-                    put(if (er > 0f) er.toDouble() else f)
-                    put(if (eg > 0f) eg.toDouble() else f)
-                    put(if (eb > 0f) eb.toDouble() else f)
-                })
-            } else if (er > 0f || eg > 0f || eb > 0f) {
-                put("emissiveFactor", JSONArray().apply {
-                    put(er.toDouble()); put(eg.toDouble()); put(eb.toDouble())
-                })
             }
-            if (mat.unshaded) {
-                put("extensions", JSONObject().put("KHR_materials_unlit", JSONObject()))
+            if (emissive.any { it > 0f } && strength > 0f) {
+                put("emissiveFactor", JSONArray().apply {
+                    put(emissive[0].toDouble()); put(emissive[1].toDouble()); put(emissive[2].toDouble())
+                })
+                if (strength > 1f && !clean.unshaded) {
+                    val extensions = optJSONObject("extensions") ?: JSONObject().also { put("extensions", it) }
+                    extensions.put(
+                        "KHR_materials_emissive_strength",
+                        JSONObject().put("emissiveStrength", strength.toDouble())
+                    )
+                }
+            }
+            if (clean.unshaded) {
+                val extensions = optJSONObject("extensions") ?: JSONObject().also { put("extensions", it) }
+                extensions.put("KHR_materials_unlit", JSONObject())
             }
         }
     }
