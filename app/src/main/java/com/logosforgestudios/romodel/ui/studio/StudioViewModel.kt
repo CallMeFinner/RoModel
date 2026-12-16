@@ -1178,7 +1178,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val base = gizmoDragStartTransform ?: current
         val nextTransform = when (state.gizmoTool) {
             GizmoTool.MOVE -> {
-                val step = delta.coerceIn(-0.4f, 0.4f)
+                val step = delta.coerceIn(-1.2f, 1.2f)
                 gizmoAccumDelta += step
                 val gridStep = state.gridStep.coerceAtLeast(0.05f)
                 val effective = if (state.snapToGrid) {
@@ -1190,7 +1190,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 base.copy(position = base.position + offset)
             }
             GizmoTool.ROTATE -> {
-                val angleDelta = delta.coerceIn(-12f, 12f)
+                val angleDelta = delta.coerceIn(-36f, 36f)
                 gizmoAccumDelta += angleDelta
                 val snapDeg = state.angleSnapDeg.coerceAtLeast(1f)
                 val effective = if (state.snapToGrid) {
@@ -1202,7 +1202,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 base.copy(rotationDeg = base.rotationDeg + rotOffset)
             }
             GizmoTool.SCALE -> {
-                val factor = (1f + delta * 0.25f).coerceIn(0.85f, 1.15f)
+                val factor = (1f + delta * 0.25f).coerceIn(0.75f, 1.25f)
                 val nextScale = when (axis) {
                     0 -> Vec3(current.scale.x * factor, current.scale.y, current.scale.z)
                     1 -> Vec3(current.scale.x, current.scale.y * factor, current.scale.z)
@@ -1713,7 +1713,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setRenderFps(fps: Int) {
         val clamped = fps.coerceIn(0, 240)
-        if (abs(_uiState.value.renderFps - clamped) >= 1) {
+        if (abs(_uiState.value.renderFps - clamped) >= 2) {
             _uiState.update { it.copy(renderFps = clamped) }
         }
     }

@@ -77,6 +77,7 @@ import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
+import com.logosforgestudios.romodel.engine.scene.Transform
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
@@ -111,6 +112,45 @@ private object FilamentBootstrap {
     }
 }
 
+
+
+private class RenderedOverlaySnapshot(
+    val scene: StudioScene,
+    val selectedNodeId: String?,
+    val shadingMode: ShadingMode,
+    val gizmoTool: GizmoTool,
+    val interactionMode: InteractionMode,
+    val activeAxis: Int,
+    val eye: Vec3,
+    val viewProj: Mat4,
+    val outlineColorHex: Long,
+    val outlineThickness: Float
+)
+
+private class RenderedOverlaySnapshotHolder {
+    var snapshot: RenderedOverlaySnapshot? = null
+        private set
+    var version: Long = 0L
+        private set
+
+    fun update(next: RenderedOverlaySnapshot) {
+        val prev = snapshot
+        if (prev != null &&
+            prev.scene === next.scene &&
+            prev.selectedNodeId == next.selectedNodeId &&
+            prev.shadingMode == next.shadingMode &&
+            prev.gizmoTool == next.gizmoTool &&
+            prev.interactionMode == next.interactionMode &&
+            prev.activeAxis == next.activeAxis &&
+            prev.eye == next.eye &&
+            prev.viewProj.m.contentEquals(next.viewProj.m) &&
+            prev.outlineColorHex == next.outlineColorHex &&
+            prev.outlineThickness == next.outlineThickness
+        ) return
+        snapshot = next
+        version++
+    }
+}
 
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -149,6 +189,7 @@ fun FilamentViewportHost(
     val currentSelectedOutlineCache by rememberUpdatedState(selectedOutlineCache)
 
     var overlayFrameTick by remember { mutableLongStateOf(0L) }
+    val overlaySnapshotHolder = remember(settings.renderEngine) { RenderedOverlaySnapshotHolder() }
     var initFailed by remember { mutableStateOf(false) }
     val arrowheadPath = remember { Path() }
 
@@ -191,23 +232,9 @@ fun FilamentViewportHost(
 
         var lastCamHash = 0
         var hasLastCamSnapshot = false
-        var lastOverlayStateHash = 0
-        var hasLastOverlaySnapshot = false
-        var lastEyeX = Float.NaN
-        var lastEyeY = Float.NaN
-        var lastEyeZ = Float.NaN
-        var lastTargetX = Float.NaN
-        var lastTargetY = Float.NaN
-        var lastTargetZ = Float.NaN
-        var lastFovDeg = Float.NaN
-        var lastSelectedId: String? = null
-        var lastShadingOrd = -1
-        var lastGizmoOrd = -1
-        var lastActiveGizmoAxis = -1
-        var lastStructSig = 0
-        var lastTransSig = 0
-        var lastOutlineColorHex = 0L
-        var lastOutlineThickness = Float.NaN
+        var lastOverlayTickVersion = 0L
+        var lastMotionFrameNs = 0L
+        var lastFrameScene: StudioScene? = null
 
         fun applyRenderScaleIfNeeded() {
             val rawW = surfaceView.width
@@ -314,29 +341,68 @@ fun FilamentViewportHost(
                 camHash = camHash * 31 + surfaceWidth
                 camHash = camHash * 31 + surfaceHeight
 
-                if (!hasLastCamSnapshot || camHash != lastCamHash) {
+                val aspect = surfaceWidth.toDouble() / max(surfaceHeight, 1).toDouble()
+                val safeEye = if (eye.x.isFinite() && eye.y.isFinite() && eye.z.isFinite()) eye else Vec3(5f, 4f, 6f)
+                val safeTarget = if (target.x.isFinite() && target.y.isFinite() && target.z.isFinite()) target else Vec3.ZERO
+                val finalEye = if ((safeEye - safeTarget).lengthSquared() < 1e-6f) safeTarget + Vec3(0f, 1f, 5f) else safeEye
+                val safeFov = if (cam.fovDeg.isFinite()) cam.fovDeg.coerceIn(10f, 120f) else 52f
+                val safeNear = if (cam.nearPlane.isFinite() && cam.nearPlane > 0.001f) cam.nearPlane else 0.08f
+                val safeFar = if (cam.farPlane.isFinite() && cam.farPlane > safeNear + 1.0f) cam.farPlane else 500f
+                val safeAspect = if (aspect.isFinite() && aspect > 0.05) aspect else 1.0
+
+                val camChanged = !hasLastCamSnapshot || camHash != lastCamHash
+                if (camChanged || activeScene !== lastFrameScene || renderer.activeGizmoAxis != -1) {
+                    lastMotionFrameNs = frameTimeNanos
+                }
+                lastFrameScene = activeScene
+                session.setDynamicResolutionFloor(
+                    if (frameTimeNanos - lastMotionFrameNs < 250_000_000L) 0.35f else 0.5f
+                )
+                if (camChanged) {
                     hasLastCamSnapshot = true
                     lastCamHash = camHash
-                    val aspect = surfaceWidth.toDouble() / max(surfaceHeight, 1).toDouble()
-                    val safeEye = if (eye.x.isFinite() && eye.y.isFinite() && eye.z.isFinite()) eye else Vec3(5f, 4f, 6f)
-                    val safeTarget = if (target.x.isFinite() && target.y.isFinite() && target.z.isFinite()) target else Vec3.ZERO
-                    val finalEye = if ((safeEye - safeTarget).lengthSquared() < 1e-6f) safeTarget + Vec3(0f, 1f, 5f) else safeEye
                     session.filamentCamera.lookAt(
                         finalEye.x.toDouble(), finalEye.y.toDouble(), finalEye.z.toDouble(),
                         safeTarget.x.toDouble(), safeTarget.y.toDouble(), safeTarget.z.toDouble(),
                         0.0, 1.0, 0.0
                     )
-                    val safeFov = if (cam.fovDeg.isFinite()) cam.fovDeg.coerceIn(10f, 120f).toDouble() else 52.0
-                    val safeNear = if (cam.nearPlane.isFinite() && cam.nearPlane > 0.001f) cam.nearPlane.toDouble() else 0.08
-                    val safeFar = if (cam.farPlane.isFinite() && cam.farPlane > safeNear + 1.0) cam.farPlane.toDouble() else 500.0
                     session.filamentCamera.setProjection(
-                        safeFov,
-                        if (aspect.isFinite() && aspect > 0.05) aspect else 1.0,
-                        safeNear,
-                        safeFar,
+                        safeFov.toDouble(),
+                        safeAspect,
+                        safeNear.toDouble(),
+                        safeFar.toDouble(),
                         Camera.Fov.VERTICAL
                     )
                 }
+
+                val publishedSnapshot = overlaySnapshotHolder.snapshot
+                val overlayInputsChanged = publishedSnapshot == null ||
+                    camChanged ||
+                    publishedSnapshot.scene !== activeScene ||
+                    publishedSnapshot.selectedNodeId != currentSelectedNodeId ||
+                    publishedSnapshot.shadingMode != activeShadingMode ||
+                    publishedSnapshot.gizmoTool != currentGizmoTool ||
+                    publishedSnapshot.interactionMode != currentInteractionMode ||
+                    publishedSnapshot.activeAxis != renderer.activeGizmoAxis ||
+                    publishedSnapshot.outlineColorHex != activeSettings.outlineColorHex ||
+                    publishedSnapshot.outlineThickness != activeSettings.outlineThickness
+                val pendingOverlaySnapshot = if (!overlayInputsChanged) null else RenderedOverlaySnapshot(
+                    scene = activeScene,
+                    selectedNodeId = currentSelectedNodeId,
+                    shadingMode = activeShadingMode,
+                    gizmoTool = currentGizmoTool,
+                    interactionMode = currentInteractionMode,
+                    activeAxis = renderer.activeGizmoAxis,
+                    eye = finalEye,
+                    viewProj = Mat4.perspective(
+                        safeFov * FILAMENT_DEG_TO_RAD,
+                        safeAspect.toFloat(),
+                        safeNear,
+                        safeFar
+                    ) * Mat4.lookAt(finalEye, safeTarget, Vec3.UP),
+                    outlineColorHex = activeSettings.outlineColorHex,
+                    outlineThickness = activeSettings.outlineThickness
+                )
 
 
                 session.syncSceneIfNeeded(activeScene, currentShowGrid)
@@ -349,6 +415,7 @@ fun FilamentViewportHost(
                     if (session.filamentRenderer.beginFrame(sc, frameTimeNanos)) {
                         session.filamentRenderer.render(session.view)
                         session.filamentRenderer.endFrame()
+                        pendingOverlaySnapshot?.let { overlaySnapshotHolder.update(it) }
 
                         if (!vulkanHealthMarked) {
                             vulkanHealthMarked = true
@@ -369,70 +436,9 @@ fun FilamentViewportHost(
                 }
 
 
-                val selId = currentSelectedNodeId
-                val shadingOrd = activeShadingMode.ordinal
-                val gizmoOrd = currentGizmoTool.ordinal
-                val activeAxis = renderer.activeGizmoAxis
-                val structSig = session.lastStructureSignature
-                val transSig = session.lastTransformSignature
-                val outlineColorHex = activeSettings.outlineColorHex
-                val outlineThickness = activeSettings.outlineThickness
-
-                val overlayChanged = !hasLastOverlaySnapshot ||
-                    eye.x != lastEyeX ||
-                    eye.y != lastEyeY ||
-                    eye.z != lastEyeZ ||
-                    target.x != lastTargetX ||
-                    target.y != lastTargetY ||
-                    target.z != lastTargetZ ||
-                    cam.fovDeg != lastFovDeg ||
-                    selId != lastSelectedId ||
-                    shadingOrd != lastShadingOrd ||
-                    gizmoOrd != lastGizmoOrd ||
-                    activeAxis != lastActiveGizmoAxis ||
-                    structSig != lastStructSig ||
-                    transSig != lastTransSig ||
-                    outlineColorHex != lastOutlineColorHex ||
-                    outlineThickness != lastOutlineThickness
-
-                if (overlayChanged) {
-                    hasLastOverlaySnapshot = true
-                    lastEyeX = eye.x
-                    lastEyeY = eye.y
-                    lastEyeZ = eye.z
-                    lastTargetX = target.x
-                    lastTargetY = target.y
-                    lastTargetZ = target.z
-                    lastFovDeg = cam.fovDeg
-                    lastSelectedId = selId
-                    lastShadingOrd = shadingOrd
-                    lastGizmoOrd = gizmoOrd
-                    lastActiveGizmoAxis = activeAxis
-                    lastStructSig = structSig
-                    lastTransSig = transSig
-                    lastOutlineColorHex = outlineColorHex
-                    lastOutlineThickness = outlineThickness
-
-                    var overlayHash = eye.x.toBits()
-                    overlayHash = overlayHash * 31 + eye.y.toBits()
-                    overlayHash = overlayHash * 31 + eye.z.toBits()
-                    overlayHash = overlayHash * 31 + target.x.toBits()
-                    overlayHash = overlayHash * 31 + target.y.toBits()
-                    overlayHash = overlayHash * 31 + target.z.toBits()
-                    overlayHash = overlayHash * 31 + cam.fovDeg.toBits()
-                    overlayHash = overlayHash * 31 + (selId?.hashCode() ?: 0)
-                    overlayHash = overlayHash * 31 + shadingOrd
-                    overlayHash = overlayHash * 31 + gizmoOrd
-                    overlayHash = overlayHash * 31 + activeAxis
-                    overlayHash = overlayHash * 31 + structSig
-                    overlayHash = overlayHash * 31 + transSig
-                    overlayHash = overlayHash * 31 + outlineColorHex.hashCode()
-                    overlayHash = overlayHash * 31 + outlineThickness.toBits()
-
-                    if (overlayHash != lastOverlayStateHash) {
-                        lastOverlayStateHash = overlayHash
-                        overlayFrameTick++
-                    }
+                if (overlaySnapshotHolder.version != lastOverlayTickVersion) {
+                    lastOverlayTickVersion = overlaySnapshotHolder.version
+                    overlayFrameTick++
                 }
             }
         }
@@ -484,34 +490,42 @@ fun FilamentViewportHost(
             val h = size.height
             if (w <= 1f || h <= 1f) return@Canvas
 
-            val aspect = w / h
-            val viewMat = renderer.camera.getViewMatrix()
-            val projMat = renderer.camera.getProjectionMatrix(aspect)
-            val vp = projMat * viewMat
-            val eye = renderer.camera.getEyePosition()
+            val snap = overlaySnapshotHolder.snapshot
+            val overlayScene = snap?.scene ?: currentScene
+            val overlaySelectedNodeId = if (snap != null) snap.selectedNodeId else currentSelectedNodeId
+            val overlayShadingMode = snap?.shadingMode ?: currentShadingMode
+            val overlayGizmoTool = snap?.gizmoTool ?: currentGizmoTool
+            val overlayInteractionMode = snap?.interactionMode ?: currentInteractionMode
+            val overlayActiveAxis = snap?.activeAxis ?: renderer.activeGizmoAxis
+            val overlayOutlineColorHex = snap?.outlineColorHex ?: currentSettings.outlineColorHex
+            val overlayOutlineThickness = snap?.outlineThickness ?: currentSettings.outlineThickness
+            val eye = snap?.eye ?: renderer.camera.getEyePosition()
+            val vp = snap?.viewProj ?: (
+                renderer.camera.getProjectionMatrix(w / h) * renderer.camera.getViewMatrix()
+                )
 
 
-            if (currentShadingMode == ShadingMode.WIREFRAME || currentShadingMode == ShadingMode.XRAY) {
+            if (overlayShadingMode == ShadingMode.WIREFRAME || overlayShadingMode == ShadingMode.XRAY) {
                 drawMeshEdgesOverlay(
-                    scene = currentScene,
+                    scene = overlayScene,
                     vp = vp,
                     width = w,
                     height = h,
-                    isXray = (currentShadingMode == ShadingMode.XRAY),
-                    outlineColor = Color(currentSettings.outlineColorHex)
+                    isXray = (overlayShadingMode == ShadingMode.XRAY),
+                    outlineColor = Color(overlayOutlineColorHex)
                 )
             }
 
 
-            val selId = currentSelectedNodeId
+            val selId = overlaySelectedNodeId
             if (selId != null) {
-                val selNode = currentScene.findNode(selId)
+                val selNode = overlayScene.findNode(selId)
                 if (selNode != null && selNode.visible) {
-                    val outlineColor = Color(currentSettings.outlineColorHex)
-                    val strokePx = (2.4f * currentSettings.outlineThickness).coerceIn(1.2f, 6.0f)
+                    val outlineColor = Color(overlayOutlineColorHex)
+                    val strokePx = (2.4f * overlayOutlineThickness).coerceIn(1.2f, 6.0f)
                     val cache = currentSelectedOutlineCache?.takeIf { it.mesh === selNode.mesh }
                     drawSelectedOutlineOverlay(
-                        scene = currentScene,
+                        scene = overlayScene,
                         node = selNode,
                         outlineCache = cache,
                         vp = vp,
@@ -526,27 +540,27 @@ fun FilamentViewportHost(
 
 
             drawLightIconsOverlay(
-                scene = currentScene,
+                scene = overlayScene,
                 selectedNodeId = selId,
                 vp = vp,
                 width = w,
                 height = h,
-                outlineColor = Color(currentSettings.outlineColorHex)
+                outlineColor = Color(overlayOutlineColorHex)
             )
 
 
             if (selId != null &&
-                currentGizmoTool != GizmoTool.SELECT &&
-                currentInteractionMode != InteractionMode.SCULPT
+                overlayGizmoTool != GizmoTool.SELECT &&
+                overlayInteractionMode != InteractionMode.SCULPT
             ) {
-                val selNode = currentScene.findNode(selId)
+                val selNode = overlayScene.findNode(selId)
                 if (selNode != null && selNode.visible) {
                     drawTransformGizmoOverlay(
-                        scene = currentScene,
+                        scene = overlayScene,
                         node = selNode,
-                        tool = currentGizmoTool,
-                        activeAxis = renderer.activeGizmoAxis,
-                        renderer = renderer,
+                        tool = overlayGizmoTool,
+                        activeAxis = overlayActiveAxis,
+                        eye = eye,
                         vp = vp,
                         width = w,
                         height = h,
@@ -573,6 +587,7 @@ private class FilamentSession private constructor(
 ) {
     var swapChain: SwapChain? = null
     private var currentAsset: FilamentAsset? = null
+    private var nodeEntityById: Map<String, Int> = emptyMap()
     private val activeLightEntities = ArrayList<Int>()
     private var currentIndirectLight: IndirectLight? = null
     private var currentSkybox: Skybox? = null
@@ -596,6 +611,10 @@ private class FilamentSession private constructor(
     private var lastLightShadingMode: ShadingMode? = null
     private var lastShadowMapSize: Int = -1
     private var lastLightEnvSignature: Int = 0
+    private var lastLightTransformSignature: Int = 0
+    private val lightEntityByNodeId = HashMap<String, Int>()
+    private val lastAppliedTransforms = HashMap<String, Transform>()
+    private var appliedDynamicResolutionFloor = 0.5f
     private var lastPostProcessRef: PostProcessSettings? = null
     private var lastPostProcessSnapshot: PostProcessSettings? = null
     private var lastPostProcessShadingMode: ShadingMode? = null
@@ -633,7 +652,11 @@ private class FilamentSession private constructor(
 
 
             view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
-                enabled = false
+                enabled = true
+                quality = View.QualityLevel.MEDIUM
+                minScale = 0.5f
+                maxScale = 1.0f
+                sharpness = 0.9f
             }
             view.renderQuality = view.renderQuality.apply {
                 hdrColorBuffer = View.QualityLevel.MEDIUM
@@ -661,6 +684,14 @@ private class FilamentSession private constructor(
         }
     }
 
+    fun setDynamicResolutionFloor(floor: Float) {
+        if (destroyed || floor == appliedDynamicResolutionFloor) return
+        appliedDynamicResolutionFloor = floor
+        view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
+            minScale = floor
+        }
+    }
+
     fun syncSceneIfNeeded(scene: StudioScene, showGrid: Boolean) {
         if (destroyed) return
         if (scene === lastCheckedScene && showGrid == lastCheckedShowGrid && currentAsset != null) return
@@ -670,6 +701,7 @@ private class FilamentSession private constructor(
         if (structSig != lastStructureSignature || currentAsset == null) {
             lastStructureSignature = structSig
             lastTransformSignature = computeTransformSignature(scene)
+            lastAppliedTransforms.clear()
 
             runCatching {
                 val glbBytes = ModelExchange.exportGlbToBytes(
@@ -684,6 +716,7 @@ private class FilamentSession private constructor(
                     filamentScene.removeEntities(oldAsset.entities)
                     assetLoader.destroyAsset(oldAsset)
                     currentAsset = null
+                    nodeEntityById = emptyMap()
                 }
 
                 val asset = assetLoader.createAsset(ByteBuffer.wrap(glbBytes))
@@ -693,10 +726,15 @@ private class FilamentSession private constructor(
                     val gridEntity = asset.getFirstEntityByName("__ROMODEL_FLOOR_GRID__")
                     val rm = engine.renderableManager
                     val nodeByEntity = HashMap<Int, com.logosforgestudios.romodel.engine.scene.SceneNode>()
+                    val entityByNodeId = HashMap<String, Int>()
                     for (n in scene.nodes) {
                         val ent = asset.getFirstEntityByName(n.id)
-                        if (ent != 0) nodeByEntity[ent] = n
+                        if (ent != 0) {
+                            nodeByEntity[ent] = n
+                            entityByNodeId[n.id] = ent
+                        }
                     }
+                    nodeEntityById = entityByNodeId
                     for (ent in asset.entities) {
                         if (rm.hasComponent(ent)) {
                             val ri = rm.getInstance(ent)
@@ -718,16 +756,18 @@ private class FilamentSession private constructor(
         val transSig = computeTransformSignature(scene)
         if (transSig != lastTransformSignature) {
             lastTransformSignature = transSig
-            val asset = currentAsset ?: return
+            if (currentAsset == null) return
             val tm = engine.transformManager
             tm.openLocalTransformTransaction()
             try {
                 for (node in scene.nodes) {
                     if (!node.visible) continue
-                    val entity = asset.getFirstEntityByName(node.id)
+                    if (lastAppliedTransforms[node.id] == node.transform) continue
+                    val entity = nodeEntityById[node.id] ?: 0
                     if (entity != 0 && tm.hasComponent(entity)) {
                         val ti = tm.getInstance(entity)
                         tm.setTransform(ti, node.transform.toMatrix().m)
+                        lastAppliedTransforms[node.id] = node.transform
                     }
                 }
             } finally {
@@ -750,8 +790,16 @@ private class FilamentSession private constructor(
         lastShadowMapSize = clampedShadowMapSize
 
         val sig = computeLightEnvSignature(scene, shadingMode, clampedShadowMapSize)
-        if (sig == lastLightEnvSignature && currentIndirectLight != null && currentSkybox != null) return
+        val transformSig = computeLightTransformSignature(scene)
+        if (sig == lastLightEnvSignature && currentIndirectLight != null && currentSkybox != null) {
+            if (transformSig != lastLightTransformSignature) {
+                lastLightTransformSignature = transformSig
+                updateLightTransforms(scene)
+            }
+            return
+        }
         lastLightEnvSignature = sig
+        lastLightTransformSignature = transformSig
 
         runCatching {
 
@@ -761,6 +809,7 @@ private class FilamentSession private constructor(
                 EntityManager.get().destroy(entity)
             }
             activeLightEntities.clear()
+            lightEntityByNodeId.clear()
 
             fun buildShadowOptions(
                 bias: Float = 0.0008f,
@@ -820,18 +869,7 @@ private class FilamentSession private constructor(
                     continue
                 }
 
-                val world = scene.getWorldMatrix(node.id)
-                val pos = Vec3(world.m[12], world.m[13], world.m[14])
-                val rawDir = world.transformDir(Vec3(0f, 0f, -1f))
-                val dir = when {
-                    light.kind == LightKind.DIRECTIONAL &&
-                        abs(node.transform.rotationDeg.x) < 0.01f &&
-                        abs(node.transform.rotationDeg.y) < 0.01f &&
-                        abs(node.transform.rotationDeg.z) < 0.01f &&
-                        pos.lengthSquared() > 1e-4f -> (Vec3.ZERO - pos).normalized()
-                    rawDir.lengthSquared() > 1e-5f -> rawDir.normalized()
-                    else -> Vec3(-0.45f, -0.82f, -0.36f).normalized()
-                }
+                val (pos, dir) = lightPositionDirection(scene, node)
 
                 val entity = EntityManager.get().create()
                 when (light.kind) {
@@ -884,6 +922,7 @@ private class FilamentSession private constructor(
 
                 filamentScene.addEntity(entity)
                 activeLightEntities.add(entity)
+                lightEntityByNodeId[node.id] = entity
                 directLightCount++
             }
 
@@ -1241,6 +1280,7 @@ private class FilamentSession private constructor(
                 filamentScene.removeEntities(asset.entities)
                 assetLoader.destroyAsset(asset)
                 currentAsset = null
+                nodeEntityById = emptyMap()
             }
             for (entity in activeLightEntities) {
                 filamentScene.removeEntity(entity)
@@ -1248,6 +1288,8 @@ private class FilamentSession private constructor(
                 EntityManager.get().destroy(entity)
             }
             activeLightEntities.clear()
+            lightEntityByNodeId.clear()
+            lastAppliedTransforms.clear()
 
             currentIndirectLight?.let { engine.destroyIndirectLight(it) }
             currentIndirectLight = null
@@ -1391,7 +1433,8 @@ private class FilamentSession private constructor(
                 if (mesh != null) {
                     h = h * 31 + mesh.vertices.size
                     h = h * 31 + mesh.indices.size
-                    h = h * 31 + mesh.vertices.contentHashCode()
+                    h = h * 31 + System.identityHashCode(mesh.vertices)
+                    h = h * 31 + System.identityHashCode(mesh.indices)
                 }
             }
         }
@@ -1427,11 +1470,57 @@ private class FilamentSession private constructor(
             h = h * 31 + node.id.hashCode()
             h = h * 31 + if (node.visible) 1 else 0
             if (node.visible) {
-                h = h * 31 + node.transform.hashCode()
                 h = h * 31 + (node.light?.hashCode() ?: 0)
             }
         }
         return h
+    }
+
+    private fun computeLightTransformSignature(scene: StudioScene): Int {
+        var h = 23
+        for (node in scene.nodes) {
+            if (node.type != NodeType.LIGHT || !node.visible) continue
+            h = h * 31 + node.id.hashCode()
+            h = h * 31 + node.transform.hashCode()
+        }
+        return h
+    }
+
+    private fun lightPositionDirection(scene: StudioScene, node: SceneNode): Pair<Vec3, Vec3> {
+        val world = scene.getWorldMatrix(node.id)
+        val pos = Vec3(world.m[12], world.m[13], world.m[14])
+        val rawDir = world.transformDir(Vec3(0f, 0f, -1f))
+        val dir = when {
+            node.light?.kind == LightKind.DIRECTIONAL &&
+                abs(node.transform.rotationDeg.x) < 0.01f &&
+                abs(node.transform.rotationDeg.y) < 0.01f &&
+                abs(node.transform.rotationDeg.z) < 0.01f &&
+                pos.lengthSquared() > 1e-4f -> (Vec3.ZERO - pos).normalized()
+            rawDir.lengthSquared() > 1e-5f -> rawDir.normalized()
+            else -> Vec3(-0.45f, -0.82f, -0.36f).normalized()
+        }
+        return pos to dir
+    }
+
+    private fun updateLightTransforms(scene: StudioScene) {
+        val lm = engine.lightManager
+        for (node in scene.nodes) {
+            if (node.type != NodeType.LIGHT || !node.visible) continue
+            val light = node.light ?: continue
+            val entity = lightEntityByNodeId[node.id] ?: continue
+            if (!lm.hasComponent(entity)) continue
+            val instance = lm.getInstance(entity)
+            val (pos, dir) = lightPositionDirection(scene, node)
+            when (light.kind) {
+                LightKind.DIRECTIONAL -> lm.setDirection(instance, dir.x, dir.y, dir.z)
+                LightKind.POINT -> lm.setPosition(instance, pos.x, pos.y, pos.z)
+                LightKind.SPOT, LightKind.AREA -> {
+                    lm.setPosition(instance, pos.x, pos.y, pos.z)
+                    lm.setDirection(instance, dir.x, dir.y, dir.z)
+                }
+                LightKind.HEMISPHERE -> Unit
+            }
+        }
     }
 
     private fun presetEnvironmentRgb(preset: EnvironmentPreset): Pair<FloatArray, FloatArray> =
@@ -1857,7 +1946,7 @@ private fun DrawScope.drawTransformGizmoOverlay(
     node: SceneNode,
     tool: GizmoTool,
     activeAxis: Int,
-    renderer: ViewportRenderer,
+    eye: Vec3,
     vp: Mat4,
     width: Float,
     height: Float,
@@ -1865,7 +1954,7 @@ private fun DrawScope.drawTransformGizmoOverlay(
 ) {
     val world = scene.getWorldMatrix(node.id)
     val origin = Vec3(world.m[12], world.m[13], world.m[14])
-    val scale = renderer.computeGizmoWorldScale(origin)
+    val scale = (eye.distanceTo(origin) * 0.16f).coerceIn(0.45f, 18.0f)
     val origin2d = projectWorldToCanvas(origin, vp, width, height) ?: return
 
     val axes = arrayOf(Vec3.UNIT_X, Vec3.UNIT_Y, Vec3.UNIT_Z)
