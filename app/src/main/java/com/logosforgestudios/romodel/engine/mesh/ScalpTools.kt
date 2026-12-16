@@ -23,7 +23,8 @@ enum class PartPreset(val label: String, val nodeName: String, val partType: Str
 object ScalpTools {
 
     fun partOffset(meshDiagonal: Float, offsetScale: Float): Float {
-        val safeDiagonal = if (meshDiagonal.isFinite()) meshDiagonal else 0f
+        if (!meshDiagonal.isFinite()) return 0f
+        val safeDiagonal = meshDiagonal
         val safeScale = if (offsetScale.isFinite()) offsetScale else 0f
         val base = (safeDiagonal * 0.005f).coerceIn(0.002f, 0.03f)
         return base * safeScale.coerceIn(0f, 8f)

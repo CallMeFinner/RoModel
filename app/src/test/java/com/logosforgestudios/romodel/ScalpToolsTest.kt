@@ -88,10 +88,10 @@ class ScalpToolsTest {
         val mesh = quadMesh()
         val painted = ScalpTools.paintDensity(mesh, Vec3(0f, 0f, 0f), 1.5f, 2f, subtract = false)
         assertEquals(1f, painted.hairDensity!![0], 0.0001f)
-        assertTrue(painted.hairDensity[4] == 0f)
+        assertTrue(painted.hairDensity!![4] == 0f)
         val erased = ScalpTools.paintDensity(painted, Vec3(0f, 0f, 0f), 1.5f, 2f, subtract = true)
         assertEquals(0f, erased.hairDensity!![0], 0.0001f)
-        assertTrue(erased.hairDensity.all { it in 0f..1f })
+        assertTrue(erased.hairDensity!!.all { it in 0f..1f })
     }
 
     @Test
@@ -101,8 +101,8 @@ class ScalpToolsTest {
         )
         val blurred = ScalpTools.blurDensity(mesh, Vec3(0.5f, 0.5f, 0f), 2f, 1f)
         assertTrue(blurred.hairDensity!![0] < 1f)
-        assertTrue(blurred.hairDensity[1] > 0f)
-        assertTrue(blurred.hairDensity.all { it in 0f..1f })
+        assertTrue(blurred.hairDensity!![1] > 0f)
+        assertTrue(blurred.hairDensity!!.all { it in 0f..1f })
     }
 
     @Test
@@ -124,7 +124,7 @@ class ScalpToolsTest {
         )
         val restoredDensity = restored.nodes.first().mesh!!.hairDensity
         assertNotNull(restoredDensity)
-        assertEquals(mesh.hairDensity.toList(), restoredDensity!!.toList())
+        assertEquals(mesh.hairDensity!!.toList(), restoredDensity!!.toList())
     }
 
     @Test
@@ -202,7 +202,7 @@ class ScalpToolsTest {
         assertEquals(setOf(0, 1), faces)
         val painted = ScalpTools.paintDensity(mesh, Vec3(0.5f, 0.5f, 0.05f), 1.5f, 1f, subtract = false)
         assertTrue(painted.hairDensity!!.take(4).all { it > 0f })
-        assertTrue(painted.hairDensity.drop(4).all { it == 0f })
+        assertTrue(painted.hairDensity!!.drop(4).all { it == 0f })
     }
 
     @Test
@@ -219,10 +219,10 @@ class ScalpToolsTest {
         assertEquals(4, subdivided.triangleCount)
         assertNotNull(subdivided.hairDensity)
         assertEquals(subdivided.vertexCount, subdivided.hairDensity!!.size)
-        assertEquals(0f, subdivided.hairDensity[0], 0.0001f)
-        assertEquals(1f, subdivided.hairDensity[1], 0.0001f)
-        assertEquals(0.5f, subdivided.hairDensity[2], 0.0001f)
-        val midpoints = subdivided.hairDensity.drop(3).sorted()
+        assertEquals(0f, subdivided.hairDensity!![0], 0.0001f)
+        assertEquals(1f, subdivided.hairDensity!![1], 0.0001f)
+        assertEquals(0.5f, subdivided.hairDensity!![2], 0.0001f)
+        val midpoints = subdivided.hairDensity!!.drop(3).sorted()
         assertEquals(0.25f, midpoints[0], 0.0001f)
         assertEquals(0.5f, midpoints[1], 0.0001f)
         assertEquals(0.75f, midpoints[2], 0.0001f)
