@@ -2,6 +2,11 @@ name: RoModel APKs (universal + arm64)
 
 on:
   workflow_dispatch:
+    inputs:
+      allow_temp_key:
+        description: 'If the keystore secret is broken, sign with a TEMPORARY key instead of failing (test builds only; cannot update over an APK signed with a different key)'
+        type: boolean
+        default: false
 
 jobs:
   universal:
@@ -24,22 +29,52 @@ jobs:
         with:
           gradle-version: '8.11.1'
           cache-disabled: true
-      - name: Decode keystore
+      - name: Prepare signing key
         env:
           KEYSTORE_B64: ${{ secrets.RUBLEND_KEYSTORE_B64 }}
-          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
+          SECRET_STOREPASS: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
+          SECRET_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS }}
+          SECRET_KEYPASS: ${{ secrets.RUBLEND_KEY_PASSWORD }}
+          ALLOW_TEMP: ${{ inputs.allow_temp_key }}
         run: |
-          test -n "$KEYSTORE_B64" || { echo "::error::RUBLEND_KEYSTORE_B64 secret is missing"; exit 1; }
-          printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 --decode > "$RUNNER_TEMP/romodel-release.jks" \
-            || { echo "::error::RUBLEND_KEYSTORE_B64 is not valid base64"; exit 1; }
-          keytool -list -keystore "$RUNNER_TEMP/romodel-release.jks" -storepass "$RUBLEND_KEYSTORE_PASSWORD" > /dev/null \
-            || { echo "::error::Keystore decoded but will not open (wrong password or corrupt file)"; exit 1; }
-          echo "RUBLEND_KEYSTORE_PATH=$RUNNER_TEMP/romodel-release.jks" >> "$GITHUB_ENV"
+          KS="$RUNNER_TEMP/romodel-release.jks"
+          ok=0
+          reason=""
+          if [ -z "${KEYSTORE_B64:-}" ]; then
+            reason="RUBLEND_KEYSTORE_B64 is empty or missing (must be an Actions secret on this repo)"
+          else
+            echo "Secret length: ${#KEYSTORE_B64} chars; chars outside base64 alphabet (ignoring whitespace): $(printf '%s' "$KEYSTORE_B64" | tr -d 'A-Za-z0-9+/= \r\n' | wc -c)"
+            if ! printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 --decode > "$KS" 2>/dev/null; then
+              reason="RUBLEND_KEYSTORE_B64 is not valid base64"
+            elif ! keytool -list -keystore "$KS" -storepass "$SECRET_STOREPASS" > /dev/null 2>&1; then
+              reason="Keystore decoded but will not open (wrong RUBLEND_KEYSTORE_PASSWORD or corrupt file)"
+            else
+              ok=1
+            fi
+          fi
+          if [ "$ok" = "1" ]; then
+            {
+              echo "RUBLEND_KEYSTORE_PATH=$KS"
+              echo "RUBLEND_KEYSTORE_PASSWORD=$SECRET_STOREPASS"
+              echo "RUBLEND_KEY_ALIAS=$SECRET_ALIAS"
+              echo "RUBLEND_KEY_PASSWORD=$SECRET_KEYPASS"
+            } >> "$GITHUB_ENV"
+          elif [ "$ALLOW_TEMP" = "true" ]; then
+            echo "::warning::$reason. Signing with a TEMPORARY key (test build only)."
+            rm -f "$KS"
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass tempPass123 -keypass tempPass123 \
+              -alias romodel-temp -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=RoModel Temporary"
+            {
+              echo "RUBLEND_KEYSTORE_PATH=$KS"
+              echo "RUBLEND_KEYSTORE_PASSWORD=tempPass123"
+              echo "RUBLEND_KEY_ALIAS=romodel-temp"
+              echo "RUBLEND_KEY_PASSWORD=tempPass123"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::error::$reason"
+            exit 1
+          fi
       - name: Build universal signed APK
-        env:
-          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
-          RUBLEND_KEY_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS }}
-          RUBLEND_KEY_PASSWORD: ${{ secrets.RUBLEND_KEY_PASSWORD }}
         run: |
           gradle assembleRelease --no-daemon --stacktrace
           mkdir -p out
@@ -81,22 +116,52 @@ jobs:
         with:
           gradle-version: '8.11.1'
           cache-disabled: true
-      - name: Decode keystore
+      - name: Prepare signing key
         env:
           KEYSTORE_B64: ${{ secrets.RUBLEND_KEYSTORE_B64 }}
-          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
+          SECRET_STOREPASS: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
+          SECRET_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS }}
+          SECRET_KEYPASS: ${{ secrets.RUBLEND_KEY_PASSWORD }}
+          ALLOW_TEMP: ${{ inputs.allow_temp_key }}
         run: |
-          test -n "$KEYSTORE_B64" || { echo "::error::RUBLEND_KEYSTORE_B64 secret is missing"; exit 1; }
-          printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 --decode > "$RUNNER_TEMP/romodel-release.jks" \
-            || { echo "::error::RUBLEND_KEYSTORE_B64 is not valid base64"; exit 1; }
-          keytool -list -keystore "$RUNNER_TEMP/romodel-release.jks" -storepass "$RUBLEND_KEYSTORE_PASSWORD" > /dev/null \
-            || { echo "::error::Keystore decoded but will not open (wrong password or corrupt file)"; exit 1; }
-          echo "RUBLEND_KEYSTORE_PATH=$RUNNER_TEMP/romodel-release.jks" >> "$GITHUB_ENV"
+          KS="$RUNNER_TEMP/romodel-release.jks"
+          ok=0
+          reason=""
+          if [ -z "${KEYSTORE_B64:-}" ]; then
+            reason="RUBLEND_KEYSTORE_B64 is empty or missing (must be an Actions secret on this repo)"
+          else
+            echo "Secret length: ${#KEYSTORE_B64} chars; chars outside base64 alphabet (ignoring whitespace): $(printf '%s' "$KEYSTORE_B64" | tr -d 'A-Za-z0-9+/= \r\n' | wc -c)"
+            if ! printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 --decode > "$KS" 2>/dev/null; then
+              reason="RUBLEND_KEYSTORE_B64 is not valid base64"
+            elif ! keytool -list -keystore "$KS" -storepass "$SECRET_STOREPASS" > /dev/null 2>&1; then
+              reason="Keystore decoded but will not open (wrong RUBLEND_KEYSTORE_PASSWORD or corrupt file)"
+            else
+              ok=1
+            fi
+          fi
+          if [ "$ok" = "1" ]; then
+            {
+              echo "RUBLEND_KEYSTORE_PATH=$KS"
+              echo "RUBLEND_KEYSTORE_PASSWORD=$SECRET_STOREPASS"
+              echo "RUBLEND_KEY_ALIAS=$SECRET_ALIAS"
+              echo "RUBLEND_KEY_PASSWORD=$SECRET_KEYPASS"
+            } >> "$GITHUB_ENV"
+          elif [ "$ALLOW_TEMP" = "true" ]; then
+            echo "::warning::$reason. Signing with a TEMPORARY key (test build only)."
+            rm -f "$KS"
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass tempPass123 -keypass tempPass123 \
+              -alias romodel-temp -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=RoModel Temporary"
+            {
+              echo "RUBLEND_KEYSTORE_PATH=$KS"
+              echo "RUBLEND_KEYSTORE_PASSWORD=tempPass123"
+              echo "RUBLEND_KEY_ALIAS=romodel-temp"
+              echo "RUBLEND_KEY_PASSWORD=tempPass123"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::error::$reason"
+            exit 1
+          fi
       - name: Build arm64 signed APK
-        env:
-          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
-          RUBLEND_KEY_ALIAS: ${{ secrets.RUBLEND_KEY_ALIAS }}
-          RUBLEND_KEY_PASSWORD: ${{ secrets.RUBLEND_KEY_PASSWORD }}
         run: |
           gradle assembleRelease --no-daemon --stacktrace
           mkdir -p out
