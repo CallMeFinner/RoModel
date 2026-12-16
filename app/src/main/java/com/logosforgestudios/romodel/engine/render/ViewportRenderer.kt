@@ -10,6 +10,7 @@ import com.logosforgestudios.romodel.engine.math.Quat
 import com.logosforgestudios.romodel.engine.math.Ray
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.math.Vec4
+import com.logosforgestudios.romodel.engine.mesh.SculptTools
 import com.logosforgestudios.romodel.engine.scene.EnvironmentPreset
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
@@ -1049,6 +1050,23 @@ class ViewportRenderer(
 
         val localHit = localRay.pointAt(localT)
         return worldMat.transformPoint(localHit)
+    }
+
+    fun brushCursorRadiusPx(nodeId: String, worldHit: Vec3, localRadius: Float): Float {
+        val scene = sceneRef.get() ?: return 0f
+        val node = scene.findNode(nodeId) ?: return 0f
+        val m = computeWorldMatrix(node, scene).m
+        val scaleX = sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2])
+        val scaleY = sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6])
+        val scaleZ = sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10])
+        val avgScale = (scaleX + scaleY + scaleZ) / 3f
+        val distance = camera.getEyePosition().distanceTo(worldHit)
+        return SculptTools.projectedBrushRadiusPx(
+            radiusWorld = localRadius * avgScale,
+            distance = distance,
+            fovDeg = camera.fovDeg,
+            viewportHeightPx = viewportHeight.toFloat()
+        )
     }
 
 

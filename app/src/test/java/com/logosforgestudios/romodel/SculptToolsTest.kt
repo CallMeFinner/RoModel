@@ -51,6 +51,31 @@ class SculptToolsTest {
     }
 
     @Test
+    fun brushPresetsGiveSensibleDefaultsPerType() {
+        val clay = SculptTools.presetFor(SculptBrush.CLAY)
+        val crease = SculptTools.presetFor(SculptBrush.CREASE)
+        val grab = SculptTools.presetFor(SculptBrush.GRAB)
+        assertTrue(clay.radius > crease.radius)
+        assertTrue(clay.strength < crease.strength)
+        assertEquals(SculptFalloff.SHARP, crease.falloff)
+        assertTrue(grab.radius > clay.radius)
+        assertEquals(SculptFalloff.CONSTANT, SculptTools.presetFor(SculptBrush.FLATTEN).falloff)
+        for (brush in SculptBrush.entries) {
+            val preset = SculptTools.presetFor(brush)
+            assertTrue(preset.radius in 0.05f..5.0f)
+            assertTrue(preset.strength in 0.01f..2.0f)
+        }
+    }
+
+    @Test
+    fun lowPolyHintThreshold() {
+        assertTrue(SculptTools.isLowPolyForSculpt(24))
+        assertTrue(SculptTools.isLowPolyForSculpt(499))
+        assertTrue(!SculptTools.isLowPolyForSculpt(500))
+        assertTrue(!SculptTools.isLowPolyForSculpt(0))
+    }
+
+    @Test
     fun symmetryMirrorsAroundMeshCenterNotOrigin() {
         val mesh = MeshData(
             vertices = floatArrayOf(
@@ -82,4 +107,51 @@ class SculptToolsTest {
         assertEquals(sculpted.vertices[2], sculpted.vertices[5], 0.0001f)
         assertEquals(listOf(0.1f, 0.2f, 0.3f, 0.4f), sculpted.hairDensity!!.toList())
     }
+
+    @Test
+    fun frontFacePredicateRejectsBackSideAllowsSilhouette() {
+        val ref = Vec3(0f, 0f, 1f)
+        assertTrue(SculptTools.isFrontFacing(0f, 0f, 1f, ref))
+        assertTrue(SculptTools.isFrontFacing(1f, 0f, 0f, ref))
+        assertTrue(SculptTools.isFrontFacing(0.98f, 0f, -0.19f, ref))
+        assertTrue(!SculptTools.isFrontFacing(0f, 0f, -1f, ref))
+        assertTrue(SculptTools.isFrontFacing(0f, 0f, 0f, ref))
+    }
+
+    @Test
+    fun projectedBrushRadiusMatchesPinholeMath() {
+        assertEquals(50f, SculptTools.projectedBrushRadiusPx(1f, 10f, 90f, 1000f), 0.01f)
+        assertEquals(100f, SculptTools.projectedBrushRadiusPx(1f, 5f, 90f, 1000f), 0.01f)
+        assertEquals(0f, SculptTools.projectedBrushRadiusPx(0f, 10f, 90f, 1000f), 0.0001f)
+        assertEquals(0f, SculptTools.projectedBrushRadiusPx(1f, 0f, 90f, 1000f), 0.0001f)
+    }
+
+    @Test
+    fun sculptStrokeDoesNotMoveBackSideOfThinShell() {
+        val mesh = thinShellMesh()
+        val sculpted = MeshOperations.applySculptStroke(
+            mesh = mesh,
+            localHit = Vec3(0.5f, 0.5f, 0.05f),
+            brush = SculptBrush.DRAW,
+            radius = 1.5f,
+            strength = 0.2f
+        )
+        assertTrue(sculpted.vertices[2] > 0.05f)
+        for (v in 4 until 8) {
+            assertEquals(-0.05f, sculpted.vertices[v * 3 + 2], 0.0001f)
+        }
+    }
+
+    private fun thinShellMesh(): MeshData = MeshData(
+        vertices = floatArrayOf(
+            0f, 0f, 0.05f, 1f, 0f, 0.05f, 1f, 1f, 0.05f, 0f, 1f, 0.05f,
+            0f, 0f, -0.05f, 1f, 0f, -0.05f, 1f, 1f, -0.05f, 0f, 1f, -0.05f
+        ),
+        normals = floatArrayOf(
+            0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f,
+            0f, 0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f
+        ),
+        uvs = FloatArray(16),
+        indices = intArrayOf(0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6)
+    )
 }

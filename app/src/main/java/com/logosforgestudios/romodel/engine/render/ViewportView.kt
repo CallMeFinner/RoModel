@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,7 +14,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +60,7 @@ interface ViewportPointerActions {
     fun onGizmoDragEnd()
     fun onSculptStroke(nodeId: String, worldHitPos: Vec3)
     fun onSculptStrokeEnd()
+    fun onBrushCursor(nodeId: String?, x: Float, y: Float, worldHitPos: Vec3?) {}
 }
 
 class ViewportPointerEngine(
@@ -159,8 +164,11 @@ class ViewportPointerEngine(
                     movedBeyondSlop = true
                     pendingSculptHit = null
                     lastSculptFlushMs = eventTimeMs
+                    actions.onBrushCursor(selId, pos.x, pos.y, hit)
                     actions.onSculptStroke(selId, hit)
                     return consumedIds
+                } else {
+                    actions.onBrushCursor(null, pos.x, pos.y, null)
                 }
             }
 
@@ -246,6 +254,7 @@ class ViewportPointerEngine(
                     val nodeId = activeSculptNodeId
                     if (nodeId != null) {
                         val hit = actions.pickMeshHit(nodeId, x, y)
+                        actions.onBrushCursor(if (hit != null) nodeId else null, x, y, hit)
                         if (hit != null) {
                             if (eventTimeMs - lastSculptFlushMs >= GIZMO_FLUSH_INTERVAL_MS) {
                                 pendingSculptHit = null
@@ -312,6 +321,7 @@ class ViewportPointerEngine(
 
     fun cancelAll() {
         finishSingleFingerActionIfNeeded()
+        actions.onBrushCursor(null, lastX, lastY, null)
         ownedPointers.clear()
         mode = GestureMode.NONE
         primaryPointerId = -1L
@@ -341,6 +351,7 @@ class ViewportPointerEngine(
             }
             pendingSculptHit = null
             activeSculptNodeId = null
+            actions.onBrushCursor(null, lastX, lastY, null)
             actions.onSculptStrokeEnd()
         }
     }
@@ -364,6 +375,7 @@ fun ViewportView(
     scalpSelectedFaces: Set<Int> = emptySet(),
     scalpSelectionNodeId: String? = null,
     scalpPaintMode: ScalpPaintMode = ScalpPaintMode.SELECT,
+    brushRadius: Float = 0f,
     onFpsUpdate: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -380,6 +392,14 @@ fun ViewportView(
     val currentOnSculptStroke by rememberUpdatedState(onSculptStroke)
     val currentOnSculptStrokeEnd by rememberUpdatedState(onSculptStrokeEnd)
     val currentOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
+    val currentBrushRadius by rememberUpdatedState(brushRadius)
+    val brushCursor = remember { mutableStateOf<Pair<Offset, Float>?>(null) }
+
+    LaunchedEffect(interactionMode) {
+        if (interactionMode != InteractionMode.SCULPT && interactionMode != InteractionMode.SCALP) {
+            brushCursor.value = null
+        }
+    }
 
     SideEffect {
         renderer.updateScene(scene)
@@ -425,6 +445,14 @@ fun ViewportView(
                 override fun onSculptStroke(nodeId: String, worldHitPos: Vec3) =
                     currentOnSculptStroke(nodeId, worldHitPos)
                 override fun onSculptStrokeEnd() = currentOnSculptStrokeEnd()
+                override fun onBrushCursor(nodeId: String?, x: Float, y: Float, worldHitPos: Vec3?) {
+                    brushCursor.value = if (nodeId != null && worldHitPos != null && currentBrushRadius > 0f) {
+                        val radiusPx = renderer.brushCursorRadiusPx(nodeId, worldHitPos, currentBrushRadius)
+                        if (radiusPx > 0f) Offset(x, y) to radiusPx.coerceIn(6f, 1200f) else null
+                    } else {
+                        null
+                    }
+                }
             },
             touchSlop = touchSlop
         )
@@ -446,6 +474,22 @@ fun ViewportView(
                         )
                     }
                     val eventTimeMs = event.changes.firstOrNull()?.uptimeMillis ?: System.currentTimeMillis()
+                    val hover = event.changes.firstOrNull { !it.pressed }
+                    if (hover != null && event.changes.none { it.pressed } && pointerEngine.ownedPointerCount == 0) {
+                        val modeNow = currentInteractionMode
+                        val selNow = currentSelectedNodeId
+                        if ((modeNow == InteractionMode.SCULPT || modeNow == InteractionMode.SCALP) && selNow != null && currentBrushRadius > 0f) {
+                            val hit = renderer.pickMeshHit(selNow, hover.position.x, hover.position.y)
+                            brushCursor.value = if (hit != null) {
+                                val radiusPx = renderer.brushCursorRadiusPx(selNow, hit, currentBrushRadius)
+                                if (radiusPx > 0f) hover.position to radiusPx.coerceIn(6f, 1200f) else null
+                            } else {
+                                null
+                            }
+                        } else {
+                            brushCursor.value = null
+                        }
+                    }
                     val consumedIds = pointerEngine.processEvent(samples, eventTimeMs)
                     if (consumedIds.isNotEmpty()) {
                         for (ch in event.changes) {
@@ -473,6 +517,7 @@ fun ViewportView(
             )
         }
     } else {
+        Box(modifier = modifier.fillMaxSize()) {
         FilamentViewportHost(
             scene = scene,
             selectedNodeId = selectedNodeId,
@@ -487,7 +532,36 @@ fun ViewportView(
             scalpPaintMode = scalpPaintMode,
             onFpsUpdate = { fps -> currentOnFpsUpdate(fps) },
             onFilamentUnavailable = { filamentFailed = true },
-            modifier = modifier.then(viewportTouchModifier)
+            modifier = Modifier.fillMaxSize().then(viewportTouchModifier)
         )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val cursor = brushCursor.value
+                    if (cursor != null) {
+                        val center = cursor.first
+                        val radiusPx = cursor.second
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            radius = radiusPx,
+                            center = center,
+                            style = Stroke(width = 4f)
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.92f),
+                            radius = radiusPx,
+                            center = center,
+                            style = Stroke(width = 2f)
+                        )
+                        drawCircle(
+                            color = Color(0xFF2DD4BF),
+                            radius = 3.5f,
+                            center = center
+                        )
+                    }
+                }
+        )
+        }
     }
 }

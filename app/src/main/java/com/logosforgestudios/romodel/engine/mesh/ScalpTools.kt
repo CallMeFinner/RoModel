@@ -49,6 +49,7 @@ object ScalpTools {
         val radiusSq = radius * radius
         val result = HashSet<Int>()
         val vCount = mesh.vertexCount
+        val refNormal = referenceNormal(mesh, localHit)
         var face = 0
         var t = 0
         while (t + 2 < mesh.indices.size) {
@@ -65,10 +66,12 @@ object ScalpTools {
                     (p0.y + p1.y + p2.y) / 3f,
                     (p0.z + p1.z + p2.z) / 3f
                 )
-                if (center.distanceSquaredTo(localHit) <= radiusSq ||
+                val fn = faceNormal(p0, p1, p2)
+                if (SculptTools.isFrontFacing(fn.x, fn.y, fn.z, refNormal) &&
+                    (center.distanceSquaredTo(localHit) <= radiusSq ||
                     p0.distanceSquaredTo(localHit) <= radiusSq ||
                     p1.distanceSquaredTo(localHit) <= radiusSq ||
-                    p2.distanceSquaredTo(localHit) <= radiusSq
+                    p2.distanceSquaredTo(localHit) <= radiusSq)
                 ) {
                     result.add(face)
                 }
@@ -190,10 +193,12 @@ object ScalpTools {
             mesh.hairDensity?.getOrNull(i)?.coerceIn(0f, 1f) ?: 0f
         }
         val sign = if (subtract) -1f else 1f
+        val refNormal = referenceNormal(mesh, localHit)
         var changed = false
         for (v in 0 until vCount) {
             val dist = vertexAt(mesh, v).distanceTo(localHit)
             if (dist > radius) continue
+            if (!isVertexFrontFacing(mesh, v, refNormal)) continue
             val falloff = 1f - dist / radius
             val delta = sign * strength * falloff * falloff
             val next = (density[v] + delta).coerceIn(0f, 1f)
@@ -226,15 +231,18 @@ object ScalpTools {
         }
         val density = FloatArray(vCount) { i -> source.getOrNull(i)?.coerceIn(0f, 1f) ?: 0f }
         val blend = strength.coerceIn(0f, 1f)
+        val refNormal = referenceNormal(mesh, localHit)
         var changed = false
         for (v in 0 until vCount) {
             if (neighbors[v].isEmpty()) continue
             val dist = vertexAt(mesh, v).distanceTo(localHit)
             if (dist > radius) continue
+            if (!isVertexFrontFacing(mesh, v, refNormal)) continue
             val falloff = 1f - dist / radius
             var sum = density[v]
             var count = 1
             for (n in neighbors[v]) {
+                if (!isVertexFrontFacing(mesh, n, refNormal)) continue
                 sum += source.getOrNull(n)?.coerceIn(0f, 1f) ?: 0f
                 count++
             }
@@ -244,6 +252,36 @@ object ScalpTools {
             density[v] = next
         }
         return if (changed) mesh.copy(hairDensity = density) else mesh
+    }
+
+    private fun referenceNormal(mesh: MeshData, localHit: Vec3): Vec3 {
+        var best = Vec3(0f, 1f, 0f)
+        var bestDistSq = Float.MAX_VALUE
+        for (v in 0 until mesh.vertexCount) {
+            val p = v * 3
+            if (p + 2 >= mesh.normals.size || p + 2 >= mesh.vertices.size) break
+            val dx = mesh.vertices[p] - localHit.x
+            val dy = mesh.vertices[p + 1] - localHit.y
+            val dz = mesh.vertices[p + 2] - localHit.z
+            val dSq = dx * dx + dy * dy + dz * dz
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq
+                best = Vec3(mesh.normals[p], mesh.normals[p + 1], mesh.normals[p + 2])
+            }
+        }
+        return best
+    }
+
+    private fun isVertexFrontFacing(mesh: MeshData, index: Int, refNormal: Vec3): Boolean {
+        val p = index * 3
+        if (p + 2 >= mesh.normals.size) return true
+        return SculptTools.isFrontFacing(mesh.normals[p], mesh.normals[p + 1], mesh.normals[p + 2], refNormal)
+    }
+
+    private fun faceNormal(p0: Vec3, p1: Vec3, p2: Vec3): Vec3 {
+        val e1 = p1 - p0
+        val e2 = p2 - p0
+        return e1.cross(e2)
     }
 
     private fun vertexAt(mesh: MeshData, index: Int): Vec3 {

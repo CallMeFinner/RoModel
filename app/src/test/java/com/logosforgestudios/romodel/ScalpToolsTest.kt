@@ -3,6 +3,7 @@ package com.logosforgestudios.romodel
 import com.logosforgestudios.romodel.engine.io.ProjectStorage
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.mesh.PartPreset
+import com.logosforgestudios.romodel.engine.mesh.MeshOperations
 import com.logosforgestudios.romodel.engine.mesh.ScalpTools
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.ProjectMetadata
@@ -181,5 +182,53 @@ class ScalpToolsTest {
         assertEquals(null, ScalpTools.partTypeOf(emptyMap()))
         assertEquals("custom", ScalpTools.partTypeOf(mapOf("romodel.role" to "part")))
         assertEquals(null, ScalpTools.partTypeOf(mapOf("romodel.partType" to "shirt")))
+    }
+
+    @Test
+    fun brushIgnoresBackSideOfThinShell() {
+        val mesh = MeshData(
+            vertices = floatArrayOf(
+                0f, 0f, 0.05f, 1f, 0f, 0.05f, 1f, 1f, 0.05f, 0f, 1f, 0.05f,
+                0f, 0f, -0.05f, 1f, 0f, -0.05f, 1f, 1f, -0.05f, 0f, 1f, -0.05f
+            ),
+            normals = floatArrayOf(
+                0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f,
+                0f, 0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f
+            ),
+            uvs = FloatArray(16),
+            indices = intArrayOf(0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6)
+        )
+        val faces = ScalpTools.facesWithinBrush(mesh, Vec3(0.5f, 0.5f, 0.05f), 1.5f)
+        assertEquals(setOf(0, 1), faces)
+        val painted = ScalpTools.paintDensity(mesh, Vec3(0.5f, 0.5f, 0.05f), 1.5f, 1f, subtract = false)
+        assertTrue(painted.hairDensity!!.take(4).all { it > 0f })
+        assertTrue(painted.hairDensity.drop(4).all { it == 0f })
+    }
+
+    @Test
+    fun subdivideInterpolatesMaskToMidpoints() {
+        val mesh = MeshData(
+            vertices = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f),
+            normals = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f),
+            uvs = FloatArray(6),
+            indices = intArrayOf(0, 1, 2),
+            hairDensity = floatArrayOf(0f, 1f, 0.5f)
+        )
+        val subdivided = MeshOperations.subdivideSimple(mesh)
+        assertEquals(6, subdivided.vertexCount)
+        assertEquals(4, subdivided.triangleCount)
+        assertNotNull(subdivided.hairDensity)
+        assertEquals(subdivided.vertexCount, subdivided.hairDensity!!.size)
+        assertEquals(0f, subdivided.hairDensity[0], 0.0001f)
+        assertEquals(1f, subdivided.hairDensity[1], 0.0001f)
+        assertEquals(0.5f, subdivided.hairDensity[2], 0.0001f)
+        val midpoints = subdivided.hairDensity.drop(3).sorted()
+        assertEquals(0.25f, midpoints[0], 0.0001f)
+        assertEquals(0.5f, midpoints[1], 0.0001f)
+        assertEquals(0.75f, midpoints[2], 0.0001f)
+        val smooth = MeshOperations.subdivideSimple(mesh, smooth = true)
+        assertEquals(smooth.vertexCount, smooth.hairDensity!!.size)
+        val noMask = MeshOperations.subdivideSimple(mesh.copy(hairDensity = null))
+        assertNull(noMask.hairDensity)
     }
 }

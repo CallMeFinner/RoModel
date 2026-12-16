@@ -1865,24 +1865,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun togglePartTools(openInspector: Boolean = true) {
-        if (_uiState.value.interactionMode == InteractionMode.SCALP) {
-            setInteractionMode(InteractionMode.OBJECT)
-        } else {
-            setInteractionMode(InteractionMode.SCALP)
-            _uiState.update { it.copy(activeTab = InspectorTab.SCALP, inspectorExpanded = openInspector) }
-        }
-    }
-
-    fun toggleSculptTools(openInspector: Boolean = true) {
-        if (_uiState.value.interactionMode == InteractionMode.SCULPT) {
-            setInteractionMode(InteractionMode.OBJECT)
-        } else {
-            setInteractionMode(InteractionMode.SCULPT)
-            _uiState.update { it.copy(activeTab = InspectorTab.SCULPT, inspectorExpanded = openInspector) }
-        }
-    }
-
     fun setSculptStabilize(stabilize: Boolean) {
         _uiState.update { it.copy(sculptStabilize = stabilize) }
     }
@@ -1904,7 +1886,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSculptBrush(brush: SculptBrush) {
-        _uiState.update { it.copy(sculptBrush = brush) }
+        val preset = SculptTools.presetFor(brush)
+        _uiState.update {
+            it.copy(
+                sculptBrush = brush,
+                sculptRadius = preset.radius,
+                sculptStrength = preset.strength,
+                sculptFalloff = preset.falloff
+            )
+        }
     }
 
     fun setSculptRadius(radius: Float) {

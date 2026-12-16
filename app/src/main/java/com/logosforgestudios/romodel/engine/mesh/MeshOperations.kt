@@ -247,6 +247,10 @@ object MeshOperations {
         val verts = mesh.vertices.toMutableList()
         val norms = mesh.normals.toMutableList()
         val uvs = mesh.uvs.toMutableList()
+        val srcDensity = mesh.hairDensity
+        val density: MutableList<Float>? = srcDensity?.let { src ->
+            MutableList(mesh.vertexCount) { i -> (src.getOrNull(i) ?: 0f).coerceIn(0f, 1f) }
+        }
         val newIndices = IntArray(mesh.indices.size * 4)
         val edgeMidCache = HashMap<Long, Int>()
 
@@ -274,6 +278,11 @@ object MeshOperations {
                 val vb = if (b * 2 + 1 < uvs.size) uvs[b * 2 + 1] else 0f
                 uvs.add((ua + ub) * 0.5f)
                 uvs.add((va + vb) * 0.5f)
+                if (density != null) {
+                    val da = density.getOrNull(a) ?: 0f
+                    val db = density.getOrNull(b) ?: 0f
+                    density.add(((da + db) * 0.5f).coerceIn(0f, 1f))
+                }
                 idx
             }
         }
@@ -353,7 +362,8 @@ object MeshOperations {
             vertices = outVerts,
             normals = norms.toFloatArray(),
             uvs = uvs.toFloatArray(),
-            indices = newIndices
+            indices = newIndices,
+            hairDensity = density?.toFloatArray()
         ).recomputeNormals()
     }
 
@@ -869,6 +879,22 @@ object MeshOperations {
         val vCount = mesh.vertexCount
         val rSq = radius * radius
 
+        var refNx = 0f; var refNy = 1f; var refNz = 0f
+        var refDistSq = Float.MAX_VALUE
+        for (v in 0 until vCount) {
+            val p = v * 3
+            if (p + 2 >= mesh.normals.size) break
+            val dx = outVerts[p] - hit.x
+            val dy = outVerts[p + 1] - hit.y
+            val dz = outVerts[p + 2] - hit.z
+            val dSq = dx * dx + dy * dy + dz * dz
+            if (dSq < refDistSq) {
+                refDistSq = dSq
+                refNx = mesh.normals[p]; refNy = mesh.normals[p + 1]; refNz = mesh.normals[p + 2]
+            }
+        }
+        val refNormal = Vec3(refNx, refNy, refNz)
+
         var avgNx = 0f; var avgNy = 0f; var avgNz = 0f
         var avgPx = 0f; var avgPy = 0f; var avgPz = 0f
         var weightSum = 0f
@@ -879,6 +905,7 @@ object MeshOperations {
             val dz = outVerts[p + 2] - hit.z
             val dSq = dx * dx + dy * dy + dz * dz
             if (dSq >= rSq) continue
+            if (p + 2 < mesh.normals.size && !SculptTools.isFrontFacing(mesh.normals[p], mesh.normals[p + 1], mesh.normals[p + 2], refNormal)) continue
             val t = 1f - sqrt(dSq) / radius
             val w = SculptTools.falloff(t, falloffType)
             avgNx += mesh.normals[p] * w
@@ -906,6 +933,7 @@ object MeshOperations {
             val dz = vz - hit.z
             val dSq = dx * dx + dy * dy + dz * dz
             if (dSq >= rSq) continue
+            if (p + 2 < mesh.normals.size && !SculptTools.isFrontFacing(mesh.normals[p], mesh.normals[p + 1], mesh.normals[p + 2], refNormal)) continue
 
             val dist = sqrt(dSq)
             val t = 1f - dist / radius
@@ -968,17 +996,22 @@ object MeshOperations {
                     val nbs = adj!![v]
                     if (nbs.isNotEmpty()) {
                         var sx = 0f; var sy = 0f; var sz = 0f
+                        var kept = 0
                         for (nb in nbs) {
                             val np = nb * 3
+                            if (np + 2 < mesh.normals.size && !SculptTools.isFrontFacing(mesh.normals[np], mesh.normals[np + 1], mesh.normals[np + 2], refNormal)) continue
                             sx += snapVerts[np]
                             sy += snapVerts[np + 1]
                             sz += snapVerts[np + 2]
+                            kept++
                         }
-                        val inv = 1f / nbs.size
-                        val blend = (falloff * abs(strength)).coerceIn(0f, 1f)
-                        outVerts[p] = vx + (sx * inv - vx) * blend
-                        outVerts[p + 1] = vy + (sy * inv - vy) * blend
-                        outVerts[p + 2] = vz + (sz * inv - vz) * blend
+                        if (kept > 0) {
+                            val inv = 1f / kept
+                            val blend = (falloff * abs(strength)).coerceIn(0f, 1f)
+                            outVerts[p] = vx + (sx * inv - vx) * blend
+                            outVerts[p + 1] = vy + (sy * inv - vy) * blend
+                            outVerts[p + 2] = vz + (sz * inv - vz) * blend
+                        }
                     }
                 }
             }

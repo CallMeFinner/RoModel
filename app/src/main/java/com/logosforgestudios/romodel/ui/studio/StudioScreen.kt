@@ -390,7 +390,8 @@ fun StudioScreen(
                                 onSculptStrokeEnd = { viewModel.commitSculptStroke() },
                                 scalpSelectedFaces = state.scalpSelectedFaces,
                                 scalpSelectionNodeId = state.scalpSelectionNodeId,
-                                scalpPaintMode = state.scalpPaintMode
+                                scalpPaintMode = state.scalpPaintMode,
+                                brushRadius = if (state.interactionMode == InteractionMode.SCALP) state.scalpBrushRadius else state.sculptRadius
                             )
 
                             if (state.vfxEmitters.isNotEmpty()) {
@@ -423,14 +424,6 @@ fun StudioScreen(
                                             onSelectMode = { viewModel.setInteractionMode(it) }
                                         )
 
-                                        PartToolsButton(
-                                            active = state.interactionMode == InteractionMode.SCALP,
-                                            onClick = { viewModel.togglePartTools(openInspector = totalWidth >= 760.dp) }
-                                        )
-                                        SculptToolsButton(
-                                            active = state.interactionMode == InteractionMode.SCULPT,
-                                            onClick = { viewModel.toggleSculptTools(openInspector = totalWidth >= 760.dp) }
-                                        )
 
                                         if (settings.showStatsOverlay && !compactHud) {
                                             ViewportStatsChip(
@@ -553,10 +546,10 @@ fun StudioScreen(
                                                 invert = state.sculptInvert,
                                                 symmetryX = state.sculptSymmetryX,
                                                 stabilize = state.sculptStabilize,
-                                                onCycleBrush = {
-                                                    val brushes = SculptBrush.entries
-                                                    viewModel.setSculptBrush(brushes[(state.sculptBrush.ordinal + 1) % brushes.size])
-                                                },
+                                                lowPoly = (state.selectedNodeId?.let { id ->
+                                                    state.scene.findNode(id)?.mesh?.vertexCount
+                                                } ?: 0).let { it in 1 until 500 },
+                                                onSelectBrush = { viewModel.setSculptBrush(it) },
                                                 onBrushRadiusChange = { viewModel.setSculptRadius(it) },
                                                 onBrushStrengthChange = { viewModel.setSculptStrength(it) },
                                                 onSubdivide = { viewModel.subdivideSelectedForSculpt() },
@@ -1628,68 +1621,6 @@ private fun ShadingSegmentedIcons(
 }
 
 @Composable
-private fun PartToolsButton(
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    StudioModeButton(active = active, label = "Part", icon = Icons.Rounded.ContentCut, onClick = onClick)
-}
-
-@Composable
-private fun SculptToolsButton(
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    StudioModeButton(active = active, label = "Sculpt", icon = Icons.Rounded.Brush, onClick = onClick)
-}
-
-@Composable
-private fun StudioModeButton(
-    active: Boolean,
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = if (active) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
-        },
-        border = BorderStroke(
-            1.dp,
-            if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
-        ),
-        modifier = Modifier
-            .height(36.dp)
-            .widthIn(min = 64.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@Composable
 private fun ModeSelectorPill(
     mode: InteractionMode,
     onSelectMode: (InteractionMode) -> Unit
@@ -2249,7 +2180,8 @@ private fun ScalpQuickActionBar(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         tonalElevation = 6.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
@@ -2334,7 +2266,8 @@ private fun SculptQuickActionBar(
     invert: Boolean,
     symmetryX: Boolean,
     stabilize: Boolean,
-    onCycleBrush: () -> Unit,
+    lowPoly: Boolean,
+    onSelectBrush: (SculptBrush) -> Unit,
     onBrushRadiusChange: (Float) -> Unit,
     onBrushStrengthChange: (Float) -> Unit,
     onSubdivide: () -> Unit,
@@ -2348,79 +2281,105 @@ private fun SculptQuickActionBar(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
         tonalElevation = 6.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            FilledTonalButton(onClick = onCycleBrush) {
-                Text(brush.name.lowercase().replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SculptBrush.entries.forEach { entry ->
+                    val label = entry.name.lowercase().replaceFirstChar { it.uppercase() }
+                    if (entry == brush) {
+                        FilledTonalButton(onClick = { onSelectBrush(entry) }) {
+                            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                    } else {
+                        TextButton(onClick = { onSelectBrush(entry) }) {
+                            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                    }
+                }
             }
-            TextButton(onClick = { onBrushRadiusChange(brushRadius * 0.8f) }) {
-                Text("Size -", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (lowPoly) {
+                    FilledTonalButton(onClick = onSubdivide) {
+                        Text("Subdivide for smooth sculpt", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                }
+                TextButton(onClick = { onBrushRadiusChange(brushRadius * 0.8f) }) {
+                    Text("Size -", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                Text(
+                    text = String.format("%.2f", brushRadius),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                TextButton(onClick = { onBrushRadiusChange(brushRadius * 1.25f) }) {
+                    Text("Size +", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                TextButton(onClick = { onBrushStrengthChange(brushStrength * 0.8f) }) {
+                    Text("Str -", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                Text(
+                    text = "${(brushStrength * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                TextButton(onClick = { onBrushStrengthChange(brushStrength * 1.25f) }) {
+                    Text("Str +", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                TextButton(onClick = onToggleStabilize) {
+                    Text(if (stabilize) "Steady: On" else "Steady", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                StudioTooltipIconButton(
+                    icon = RoModelIcons.Subdivide,
+                    label = "Subdivide Mesh (More Sculpt Detail)",
+                    tintOverride = MaterialTheme.colorScheme.primary,
+                    sizeDp = 34,
+                    iconSizeDp = 18,
+                    onClick = onSubdivide,
+                    onShowTooltip = onShowTooltip
+                )
+                StudioTooltipIconButton(
+                    icon = Icons.Rounded.Exposure,
+                    label = if (invert) "Invert Brush: Subtract (-)" else "Invert Brush: Add (+)",
+                    active = invert,
+                    useSecondaryAccent = true,
+                    sizeDp = 34,
+                    iconSizeDp = 18,
+                    onClick = onToggleInvert,
+                    onShowTooltip = onShowTooltip
+                )
+                StudioTooltipIconButton(
+                    icon = RoModelIcons.Mirror,
+                    label = if (symmetryX) "X Symmetry: ON" else "X Symmetry: OFF",
+                    active = symmetryX,
+                    sizeDp = 34,
+                    iconSizeDp = 18,
+                    onClick = onToggleSymmetryX,
+                    onShowTooltip = onShowTooltip
+                )
+                StudioTooltipIconButton(
+                    icon = Icons.AutoMirrored.Rounded.Undo,
+                    label = "Undo Sculpt Stroke",
+                    sizeDp = 34,
+                    iconSizeDp = 18,
+                    onClick = onUndo,
+                    onShowTooltip = onShowTooltip
+                )
             }
-            Text(
-                text = String.format("%.2f", brushRadius),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            TextButton(onClick = { onBrushRadiusChange(brushRadius * 1.25f) }) {
-                Text("Size +", style = MaterialTheme.typography.labelMedium)
-            }
-            TextButton(onClick = { onBrushStrengthChange(brushStrength * 0.8f) }) {
-                Text("Str -", style = MaterialTheme.typography.labelMedium)
-            }
-            Text(
-                text = "${(brushStrength * 100).toInt()}%",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            TextButton(onClick = { onBrushStrengthChange(brushStrength * 1.25f) }) {
-                Text("Str +", style = MaterialTheme.typography.labelMedium)
-            }
-            TextButton(onClick = onToggleStabilize) {
-                Text(if (stabilize) "Steady: On" else "Steady", style = MaterialTheme.typography.labelMedium)
-            }
-            StudioTooltipIconButton(
-                icon = RoModelIcons.Subdivide,
-                label = "Subdivide Mesh (More Sculpt Detail)",
-                tintOverride = MaterialTheme.colorScheme.primary,
-                sizeDp = 34,
-                iconSizeDp = 18,
-                onClick = onSubdivide,
-                onShowTooltip = onShowTooltip
-            )
-            StudioTooltipIconButton(
-                icon = Icons.Rounded.Exposure,
-                label = if (invert) "Invert Brush: Subtract (-)" else "Invert Brush: Add (+)",
-                active = invert,
-                useSecondaryAccent = true,
-                sizeDp = 34,
-                iconSizeDp = 18,
-                onClick = onToggleInvert,
-                onShowTooltip = onShowTooltip
-            )
-            StudioTooltipIconButton(
-                icon = RoModelIcons.Mirror,
-                label = if (symmetryX) "X Symmetry: ON" else "X Symmetry: OFF",
-                active = symmetryX,
-                sizeDp = 34,
-                iconSizeDp = 18,
-                onClick = onToggleSymmetryX,
-                onShowTooltip = onShowTooltip
-            )
-            StudioTooltipIconButton(
-                icon = Icons.AutoMirrored.Rounded.Undo,
-                label = "Undo Sculpt Stroke",
-                sizeDp = 34,
-                iconSizeDp = 18,
-                onClick = onUndo,
-                onShowTooltip = onShowTooltip
-            )
         }
     }
 }

@@ -56,3 +56,16 @@
 - FPS state isolation: panels receive `panelState` with `renderFps` zeroed, so render-FPS updates no longer recompose the whole inspector; `setRenderFps` threshold raised to 2.
 - Inspector gains a visible scrollbar thumb (draw-phase only, no recomposition per scroll frame), right scroll gutter, extra bottom padding, and a Close button in the Properties header.
 - Verification: static only (diff --check, brace balance, zero added comments). Build/device UNVERIFIED.
+
+## Sculpt UX: remove redundant HUD buttons, brush types bar (feature/scalp-tools, UNVERIFIED)
+- Removed Part/Sculpt HUD buttons (mode pill already enters Part/Sculpt modes); FPS chip now sits beside the mode pill. Inspector sections and bottom action bars unchanged.
+- Sculpt bottom bar: all 8 brush types directly tappable in a scrollable chip row (no cycling), Size/Strength/Steady/icons in a second scrollable row; bar constrained to available width so controls no longer clip off-screen with panels open. Same width constraint applied to Part bar.
+- Per-brush presets: selecting a brush applies sensible radius/strength/falloff (Clay soft build-up, Crease/Pinch sharp, Grab large, Flatten constant), still adjustable after.
+- Low-poly hint: selected mesh under 500 verts shows a "Subdivide for smooth sculpt" button in the sculpt bar.
+- Verification: static only (diff --check, brace balance, zero added comments, preset/low-poly unit tests added). Build/device UNVERIFIED. Brush radius cursor circle not added (overlay-invasive; noted as future work).
+
+## Top-3 sculpt/part fixes: brush cursor, front-face limit, mask-preserving subdivide (feature/scalp-tools, UNVERIFIED)
+- Brush circle cursor: white/dark double-ring + teal center dot in the viewport while sculpting or part/mask painting (touch and hover), radius projected from local brush radius via node world scale, camera distance/FOV; draw-phase overlay state so cursor moves do not recompose the Studio screen; hides on release, no-hit, cancel, two-finger nav, and mode switch.
+- Front-face limit (always on, no toggle): sculpt passes, part face-select, mask paint/blur only affect vertices/faces whose normal dot with the nearest-vertex reference normal is > -0.2 (about 102 degrees), so the back side of thin shells is untouched while curved silhouettes still paint; symmetry passes compute their own mirrored reference; Smooth neighbor averaging is filtered too.
+- Subdivide preserves mask: midpoint vertices get averaged `hairDensity` (clamped 0-1) in both plain and smooth subdivision; no-mask meshes stay mask-free; undo/persistence unchanged.
+- Verification: static only (diff --check, brace balance, zero added comments, compile-risk read-through); unit tests added for front-face predicate, cursor projection math, thin-shell sculpt/part exclusion, and mask midpoint interpolation. Build/tests/device UNVERIFIED.
