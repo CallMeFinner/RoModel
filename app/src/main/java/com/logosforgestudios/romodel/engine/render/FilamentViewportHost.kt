@@ -605,7 +605,7 @@ private class FilamentSession private constructor(
     companion object {
         fun create(context: Context, renderEngine: RenderEngine): FilamentSession {
             val engine = when (renderEngine) {
-                RenderEngine.FILAMENT_VULKAN, RenderEngine.FILAMENT_AUTO -> {
+                RenderEngine.FILAMENT_VULKAN -> {
                     if (VulkanSafetyGuard.shouldAllowVulkan(context)) {
                         VulkanSafetyGuard.beginVulkanInit(context)
                         runCatching { Engine.create(Engine.Backend.VULKAN) }
@@ -619,7 +619,7 @@ private class FilamentSession private constructor(
                         Engine.create(Engine.Backend.OPENGL)
                     }
                 }
-                RenderEngine.FILAMENT_OPENGL -> Engine.create(Engine.Backend.OPENGL)
+                RenderEngine.FILAMENT_OPENGL, RenderEngine.FILAMENT_AUTO -> Engine.create(Engine.Backend.OPENGL)
             }
 
             val filamentRenderer = engine.createRenderer()

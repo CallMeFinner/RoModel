@@ -366,7 +366,7 @@ private fun VideoGraphicsPane(
 
     val backendOptions = remember {
         listOf(
-            RenderEngine.FILAMENT_AUTO to "Auto (Vulkan → GLES)",
+            RenderEngine.FILAMENT_AUTO to "Auto (OpenGL ES)",
             RenderEngine.FILAMENT_VULKAN to "Vulkan",
             RenderEngine.FILAMENT_OPENGL to "OpenGL ES 3.0"
         )
