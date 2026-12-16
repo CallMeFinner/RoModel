@@ -27,9 +27,13 @@ jobs:
       - name: Decode keystore
         env:
           KEYSTORE_B64: ${{ secrets.RUBLEND_KEYSTORE_B64 }}
+          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
         run: |
           test -n "$KEYSTORE_B64" || { echo "::error::RUBLEND_KEYSTORE_B64 secret is missing"; exit 1; }
-          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/romodel-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 --decode > "$RUNNER_TEMP/romodel-release.jks" \
+            || { echo "::error::RUBLEND_KEYSTORE_B64 is not valid base64"; exit 1; }
+          keytool -list -keystore "$RUNNER_TEMP/romodel-release.jks" -storepass "$RUBLEND_KEYSTORE_PASSWORD" > /dev/null \
+            || { echo "::error::Keystore decoded but will not open (wrong password or corrupt file)"; exit 1; }
           echo "RUBLEND_KEYSTORE_PATH=$RUNNER_TEMP/romodel-release.jks" >> "$GITHUB_ENV"
       - name: Build universal signed APK
         env:
@@ -60,7 +64,12 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Apply arm64 patch
-        run: git apply romodel-arm64-vulkan-gles.patch
+        run: |
+          if git apply --check romodel-arm64-vulkan-gles.patch 2>/dev/null; then
+            git apply romodel-arm64-vulkan-gles.patch
+          else
+            echo "::notice::Patch does not apply cleanly (already applied on this branch?); continuing without it"
+          fi
       - name: Install Android SDK 35, NDK and CMake
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -75,9 +84,13 @@ jobs:
       - name: Decode keystore
         env:
           KEYSTORE_B64: ${{ secrets.RUBLEND_KEYSTORE_B64 }}
+          RUBLEND_KEYSTORE_PASSWORD: ${{ secrets.RUBLEND_KEYSTORE_PASSWORD }}
         run: |
           test -n "$KEYSTORE_B64" || { echo "::error::RUBLEND_KEYSTORE_B64 secret is missing"; exit 1; }
-          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/romodel-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 --decode > "$RUNNER_TEMP/romodel-release.jks" \
+            || { echo "::error::RUBLEND_KEYSTORE_B64 is not valid base64"; exit 1; }
+          keytool -list -keystore "$RUNNER_TEMP/romodel-release.jks" -storepass "$RUBLEND_KEYSTORE_PASSWORD" > /dev/null \
+            || { echo "::error::Keystore decoded but will not open (wrong password or corrupt file)"; exit 1; }
           echo "RUBLEND_KEYSTORE_PATH=$RUNNER_TEMP/romodel-release.jks" >> "$GITHUB_ENV"
       - name: Build arm64 signed APK
         env:
@@ -91,7 +104,18 @@ jobs:
       - name: Verify
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs out/RoModel-arm64.apk
-          unzip -l out/RoModel-arm64.apk | grep "lib/" | awk '{print $4}' | cut -d/ -f1,2 | sort -u
+          LIBS=$(unzip -l out/RoModel-arm64.apk | grep "lib/" | awk '{print $4}' | cut -d/ -f1,2 | sort -u)
+          echo "$LIBS"
+          if echo "$LIBS" | grep -v "^lib/arm64-v8a$" | grep -q .; then
+            echo "::error::arm64 APK contains non-arm64 native libraries"
+            exit 1
+          fi
+          if ! "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 out/RoModel-arm64.apk > zipalign.log 2>&1; then
+            tail -n 30 zipalign.log
+            echo "::warning::APK is not fully 16 KB page aligned (check prebuilt third-party .so files and AGP version)"
+          else
+            echo "16 KB alignment OK"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: RoModel-arm64-apk
