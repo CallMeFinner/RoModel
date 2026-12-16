@@ -205,6 +205,7 @@ object ScalpTools {
             if (next != density[v]) changed = true
             density[v] = next
         }
+        if (changed) SculptTools.syncCoincidentValues(mesh.vertices, density, if (subtract) -1 else 1)
         return if (changed) mesh.copy(hairDensity = density) else mesh
     }
 
@@ -251,6 +252,7 @@ object ScalpTools {
             if (next != density[v]) changed = true
             density[v] = next
         }
+        if (changed) SculptTools.syncCoincidentValues(mesh.vertices, density, 0)
         return if (changed) mesh.copy(hairDensity = density) else mesh
     }
 

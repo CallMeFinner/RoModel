@@ -4,7 +4,6 @@ import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.SculptBrush
 import com.logosforgestudios.romodel.engine.scene.SculptFalloff
-import com.logosforgestudios.romodel.nativebridge.NativeMeshEngine
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
@@ -358,12 +357,14 @@ object MeshOperations {
             }
         }
 
+        val outDensity = density?.toFloatArray()
+        if (outDensity != null) SculptTools.syncCoincidentValues(outVerts, outDensity, 0)
         return MeshData(
             vertices = outVerts,
             normals = norms.toFloatArray(),
             uvs = uvs.toFloatArray(),
             indices = newIndices,
-            hairDensity = density?.toFloatArray()
+            hairDensity = outDensity
         ).recomputeNormals()
     }
 
@@ -795,11 +796,68 @@ object MeshOperations {
         return mesh.copy(uvs = outUvs)
     }
 
-    /**
-     * Applies a sculpt brush stroke centered at [localHit] in mesh-local space.
-     * Delegates to [NativeMeshEngine.applySculptBrush] when available, with a full
-     * pure-Kotlin fallback supporting GRAB, INFLATE, SMOOTH, CREASE, and FLATTEN.
-     */
+    private class WeldGroups(
+        val reps: IntArray,
+        val members: Array<IntArray>,
+        val ordinalOf: IntArray,
+        val normals: FloatArray
+    )
+
+    private fun buildWeldGroups(mesh: MeshData): WeldGroups {
+        val vCount = mesh.vertexCount
+        val groupOf = SculptTools.weldGroupIds(mesh.vertices)
+        val ordinalByRep = HashMap<Int, Int>()
+        val repList = ArrayList<Int>()
+        val memberLists = ArrayList<MutableList<Int>>()
+        val ordinalOf = IntArray(vCount)
+        for (v in 0 until vCount) {
+            val rep = groupOf[v]
+            var ordinal = ordinalByRep[rep]
+            if (ordinal == null) {
+                ordinal = repList.size
+                ordinalByRep[rep] = ordinal
+                repList.add(rep)
+                memberLists.add(ArrayList(2))
+            }
+            ordinalOf[v] = ordinal
+            memberLists[ordinal].add(v)
+        }
+        val groupNormals = FloatArray(repList.size * 3)
+        for (ordinal in repList.indices) {
+            var nx = 0f; var ny = 0f; var nz = 0f
+            var fx = 0f; var fy = 0f; var fz = 0f
+            for (v in memberLists[ordinal]) {
+                val p = v * 3
+                if (p + 2 >= mesh.normals.size) continue
+                val cx = mesh.normals[p]; val cy = mesh.normals[p + 1]; val cz = mesh.normals[p + 2]
+                if (!cx.isFinite() || !cy.isFinite() || !cz.isFinite()) continue
+                nx += cx; ny += cy; nz += cz
+                if (fx == 0f && fy == 0f && fz == 0f && (cx != 0f || cy != 0f || cz != 0f)) {
+                    fx = cx; fy = cy; fz = cz
+                }
+            }
+            var len = sqrt(nx * nx + ny * ny + nz * nz)
+            if (len <= 1e-8f || !len.isFinite()) {
+                nx = fx; ny = fy; nz = fz
+                len = sqrt(nx * nx + ny * ny + nz * nz)
+            }
+            val gp = ordinal * 3
+            if (len > 1e-8f && len.isFinite()) {
+                groupNormals[gp] = nx / len
+                groupNormals[gp + 1] = ny / len
+                groupNormals[gp + 2] = nz / len
+            } else {
+                groupNormals[gp + 1] = 1f
+            }
+        }
+        return WeldGroups(
+            reps = repList.toIntArray(),
+            members = Array(memberLists.size) { memberLists[it].toIntArray() },
+            ordinalOf = ordinalOf,
+            normals = groupNormals
+        )
+    }
+
     fun applySculptStroke(
         mesh: MeshData,
         localHit: Vec3,
@@ -819,6 +877,7 @@ object MeshOperations {
 
         val outVerts = mesh.vertices.copyOf()
         val signedStrength = if (invert) -strength else strength
+        val weld = buildWeldGroups(mesh)
 
         val hits = ArrayList<Pair<Vec3, Vec3>>(8)
         val xSigns = if (symmetryX) floatArrayOf(1f, -1f) else floatArrayOf(1f)
@@ -835,23 +894,26 @@ object MeshOperations {
             }
         }
 
-        val adj: Array<MutableList<Int>>? = if (brush == SculptBrush.SMOOTH) {
-            Array<MutableList<Int>>(vCount) { ArrayList(6) }.also { table ->
-                var i = 0
-                while (i + 2 < mesh.indices.size) {
-                    val a = mesh.indices[i]; val b = mesh.indices[i + 1]; val c = mesh.indices[i + 2]
-                    i += 3
-                    table[a].add(b); table[a].add(c)
-                    table[b].add(a); table[b].add(c)
-                    table[c].add(a); table[c].add(b)
-                }
+        val adj: Array<IntArray>? = if (brush == SculptBrush.SMOOTH) {
+            val sets = Array(weld.reps.size) { HashSet<Int>() }
+            var i = 0
+            while (i + 2 < mesh.indices.size) {
+                val a = mesh.indices[i]; val b = mesh.indices[i + 1]; val c = mesh.indices[i + 2]
+                i += 3
+                if (a !in 0 until vCount || b !in 0 until vCount || c !in 0 until vCount) continue
+                val ga = weld.ordinalOf[a]; val gb = weld.ordinalOf[b]; val gc = weld.ordinalOf[c]
+                if (ga != gb) { sets[ga].add(gb); sets[gb].add(ga) }
+                if (gb != gc) { sets[gb].add(gc); sets[gc].add(gb) }
+                if (ga != gc) { sets[ga].add(gc); sets[gc].add(ga) }
             }
+            Array(sets.size) { sets[it].toIntArray() }
         } else null
 
         for ((hit, dDelta) in hits) {
             applySculptPass(
                 mesh = mesh,
                 outVerts = outVerts,
+                weld = weld,
                 hit = hit,
                 dragDelta = dDelta,
                 brush = brush,
@@ -868,49 +930,66 @@ object MeshOperations {
     private fun applySculptPass(
         mesh: MeshData,
         outVerts: FloatArray,
+        weld: WeldGroups,
         hit: Vec3,
         dragDelta: Vec3,
         brush: SculptBrush,
         radius: Float,
         strength: Float,
         falloffType: SculptFalloff,
-        adj: Array<MutableList<Int>>?
+        adj: Array<IntArray>?
     ) {
-        val vCount = mesh.vertexCount
         val rSq = radius * radius
+        val groupCount = weld.reps.size
 
-        var refNx = 0f; var refNy = 1f; var refNz = 0f
+        var refOrdinal = -1
         var refDistSq = Float.MAX_VALUE
-        for (v in 0 until vCount) {
-            val p = v * 3
-            if (p + 2 >= mesh.normals.size) break
+        for (g in 0 until groupCount) {
+            val p = weld.reps[g] * 3
             val dx = outVerts[p] - hit.x
             val dy = outVerts[p + 1] - hit.y
             val dz = outVerts[p + 2] - hit.z
             val dSq = dx * dx + dy * dy + dz * dz
             if (dSq < refDistSq) {
                 refDistSq = dSq
-                refNx = mesh.normals[p]; refNy = mesh.normals[p + 1]; refNz = mesh.normals[p + 2]
+                refOrdinal = g
             }
         }
-        val refNormal = Vec3(refNx, refNy, refNz)
+        if (refOrdinal < 0) return
+        val rp = refOrdinal * 3
+        val refNormal = Vec3(weld.normals[rp], weld.normals[rp + 1], weld.normals[rp + 2])
+
+        val frontFacing = BooleanArray(groupCount)
+        for (g in 0 until groupCount) {
+            var front = false
+            for (v in weld.members[g]) {
+                val p = v * 3
+                if (p + 2 >= mesh.normals.size) { front = true; break }
+                if (SculptTools.isFrontFacing(mesh.normals[p], mesh.normals[p + 1], mesh.normals[p + 2], refNormal)) {
+                    front = true
+                    break
+                }
+            }
+            frontFacing[g] = front
+        }
 
         var avgNx = 0f; var avgNy = 0f; var avgNz = 0f
         var avgPx = 0f; var avgPy = 0f; var avgPz = 0f
         var weightSum = 0f
-        for (v in 0 until vCount) {
-            val p = v * 3
+        for (g in 0 until groupCount) {
+            if (!frontFacing[g]) continue
+            val p = weld.reps[g] * 3
             val dx = outVerts[p] - hit.x
             val dy = outVerts[p + 1] - hit.y
             val dz = outVerts[p + 2] - hit.z
             val dSq = dx * dx + dy * dy + dz * dz
             if (dSq >= rSq) continue
-            if (p + 2 < mesh.normals.size && !SculptTools.isFrontFacing(mesh.normals[p], mesh.normals[p + 1], mesh.normals[p + 2], refNormal)) continue
             val t = 1f - sqrt(dSq) / radius
             val w = SculptTools.falloff(t, falloffType)
-            avgNx += mesh.normals[p] * w
-            avgNy += mesh.normals[p + 1] * w
-            avgNz += mesh.normals[p + 2] * w
+            val gp = g * 3
+            avgNx += weld.normals[gp] * w
+            avgNy += weld.normals[gp + 1] * w
+            avgNz += weld.normals[gp + 2] * w
             avgPx += outVerts[p] * w
             avgPy += outVerts[p + 1] * w
             avgPz += outVerts[p + 2] * w
@@ -922,9 +1001,12 @@ object MeshOperations {
         avgPx /= weightSum; avgPy /= weightSum; avgPz /= weightSum
 
         val snapVerts = if (brush == SculptBrush.SMOOTH) outVerts.copyOf() else outVerts
+        val dispUnit = radius.coerceIn(0.1f, 1.5f) * 0.5f
+        val dispCap = radius * 0.15f
 
-        for (v in 0 until vCount) {
-            val p = v * 3
+        for (g in 0 until groupCount) {
+            if (!frontFacing[g]) continue
+            val p = weld.reps[g] * 3
             val vx = snapVerts[p]
             val vy = snapVerts[p + 1]
             val vz = snapVerts[p + 2]
@@ -933,12 +1015,15 @@ object MeshOperations {
             val dz = vz - hit.z
             val dSq = dx * dx + dy * dy + dz * dz
             if (dSq >= rSq) continue
-            if (p + 2 < mesh.normals.size && !SculptTools.isFrontFacing(mesh.normals[p], mesh.normals[p + 1], mesh.normals[p + 2], refNormal)) continue
 
             val dist = sqrt(dSq)
             val t = 1f - dist / radius
             val falloff = SculptTools.falloff(t, falloffType)
-            val s = falloff * strength
+            val s = (falloff * strength * dispUnit).coerceIn(-dispCap, dispCap)
+            val gp = g * 3
+            val gnx = weld.normals[gp]
+            val gny = weld.normals[gp + 1]
+            val gnz = weld.normals[gp + 2]
 
             when (brush) {
                 SculptBrush.DRAW -> {
@@ -948,16 +1033,16 @@ object MeshOperations {
                 }
                 SculptBrush.CLAY -> {
                     val targetPlane = (vx - avgPx) * avgNx + (vy - avgPy) * avgNy + (vz - avgPz) * avgNz
-                    val offset = strength * 0.65f
-                    val delta = (offset - targetPlane) * falloff * 0.55f
+                    val offset = strength * 0.65f * dispUnit
+                    val delta = ((offset - targetPlane) * falloff * 0.55f).coerceIn(-dispCap, dispCap)
                     outVerts[p] = vx + avgNx * delta
                     outVerts[p + 1] = vy + avgNy * delta
                     outVerts[p + 2] = vz + avgNz * delta
                 }
                 SculptBrush.INFLATE -> {
-                    outVerts[p] = vx + mesh.normals[p] * s
-                    outVerts[p + 1] = vy + mesh.normals[p + 1] * s
-                    outVerts[p + 2] = vz + mesh.normals[p + 2] * s
+                    outVerts[p] = vx + gnx * s
+                    outVerts[p + 1] = vy + gny * s
+                    outVerts[p + 2] = vz + gnz * s
                 }
                 SculptBrush.GRAB -> {
                     val hasDrag = dragDelta.lengthSquared() > 1e-6f
@@ -980,10 +1065,10 @@ object MeshOperations {
                 }
                 SculptBrush.CREASE -> {
                     val pinch = (falloff * 0.35f).coerceAtMost(0.5f)
-                    val indent = falloff * falloff * strength
-                    outVerts[p] = vx - dx * pinch - mesh.normals[p] * indent
-                    outVerts[p + 1] = vy - dy * pinch - mesh.normals[p + 1] * indent
-                    outVerts[p + 2] = vz - dz * pinch - mesh.normals[p + 2] * indent
+                    val indent = (falloff * falloff * strength * dispUnit).coerceIn(-dispCap, dispCap)
+                    outVerts[p] = vx - dx * pinch - gnx * indent
+                    outVerts[p + 1] = vy - dy * pinch - gny * indent
+                    outVerts[p + 2] = vz - dz * pinch - gnz * indent
                 }
                 SculptBrush.FLATTEN -> {
                     val signedDist = (vx - avgPx) * avgNx + (vy - avgPy) * avgNy + (vz - avgPz) * avgNz
@@ -993,13 +1078,13 @@ object MeshOperations {
                     outVerts[p + 2] = vz - avgNz * signedDist * blend
                 }
                 SculptBrush.SMOOTH -> {
-                    val nbs = adj!![v]
+                    val nbs = adj!![g]
                     if (nbs.isNotEmpty()) {
                         var sx = 0f; var sy = 0f; var sz = 0f
                         var kept = 0
                         for (nb in nbs) {
-                            val np = nb * 3
-                            if (np + 2 < mesh.normals.size && !SculptTools.isFrontFacing(mesh.normals[np], mesh.normals[np + 1], mesh.normals[np + 2], refNormal)) continue
+                            if (!frontFacing[nb]) continue
+                            val np = weld.reps[nb] * 3
                             sx += snapVerts[np]
                             sy += snapVerts[np + 1]
                             sz += snapVerts[np + 2]
@@ -1014,6 +1099,19 @@ object MeshOperations {
                         }
                     }
                 }
+            }
+        }
+
+        for (g in 0 until groupCount) {
+            val members = weld.members[g]
+            if (members.size <= 1) continue
+            val p = weld.reps[g] * 3
+            val x = outVerts[p]; val y = outVerts[p + 1]; val z = outVerts[p + 2]
+            for (v in members) {
+                val mp = v * 3
+                outVerts[mp] = x
+                outVerts[mp + 1] = y
+                outVerts[mp + 2] = z
             }
         }
     }

@@ -2,6 +2,7 @@ package com.logosforgestudios.romodel
 
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.mesh.MeshOperations
+import com.logosforgestudios.romodel.engine.mesh.PrimitiveGenerator
 import com.logosforgestudios.romodel.engine.mesh.SculptTools
 import com.logosforgestudios.romodel.engine.scene.MeshData
 import com.logosforgestudios.romodel.engine.scene.SculptBrush
@@ -139,6 +140,79 @@ class SculptToolsTest {
         assertTrue(sculpted.vertices[2] > 0.05f)
         for (v in 4 until 8) {
             assertEquals(-0.05f, sculpted.vertices[v * 3 + 2], 0.0001f)
+        }
+    }
+
+    @Test
+    fun sculptingSubdividedCubeKeepsCoincidentVerticesWeldedForAllBrushes() {
+        val cube = MeshOperations.subdivideSimple(PrimitiveGenerator.createCube(1f))
+        assertEquals(54, cube.vertexCount)
+        val weldIds = SculptTools.weldGroupIds(cube.vertices)
+        assertTrue(weldIds.toSet().size < cube.vertexCount)
+        for (brush in SculptBrush.entries) {
+            val sculpted = MeshOperations.applySculptStroke(
+                mesh = cube,
+                localHit = Vec3(0.3f, 0.3f, 0.5f),
+                brush = brush,
+                radius = 0.8f,
+                strength = 0.4f,
+                dragDelta = Vec3(0.2f, 0.1f, 0.3f)
+            )
+            assertWelded(cube, sculpted, weldIds)
+            var moved = 0f
+            for (i in cube.vertices.indices) {
+                val d = sculpted.vertices[i] - cube.vertices[i]
+                moved += d * d
+            }
+            assertTrue("brush $brush should move the mesh", moved > 1e-8f)
+        }
+    }
+
+    @Test
+    fun inflateAtCubeEdgeDoesNotTearFrontFaceFilteredCopies() {
+        val cube = MeshOperations.subdivideSimple(PrimitiveGenerator.createCube(1f))
+        val weldIds = SculptTools.weldGroupIds(cube.vertices)
+        var sculpted = cube
+        repeat(5) {
+            sculpted = MeshOperations.applySculptStroke(
+                mesh = sculpted,
+                localHit = Vec3(0.5f, 0f, 0.5f),
+                brush = SculptBrush.INFLATE,
+                radius = 0.6f,
+                strength = 0.5f
+            )
+            assertWelded(cube, sculpted, weldIds)
+        }
+    }
+
+    @Test
+    fun symmetryClayOnSubdividedCubeKeepsWeld() {
+        val cube = MeshOperations.subdivideSimple(PrimitiveGenerator.createCube(1f))
+        val weldIds = SculptTools.weldGroupIds(cube.vertices)
+        val sculpted = MeshOperations.applySculptStroke(
+            mesh = cube,
+            localHit = Vec3(0.25f, 0.2f, 0.5f),
+            brush = SculptBrush.CLAY,
+            radius = 0.51f,
+            strength = 0.18f,
+            symmetryX = true,
+            symmetryCenter = SculptTools.boundsCenter(cube)
+        )
+        assertWelded(cube, sculpted, weldIds)
+    }
+
+    private fun assertWelded(original: MeshData, sculpted: MeshData, weldIds: IntArray) {
+        assertEquals(original.vertexCount, sculpted.vertexCount)
+        for (v in 0 until sculpted.vertexCount) {
+            val rep = weldIds[v]
+            for (axis in 0 until 3) {
+                assertEquals(
+                    "vertex $v axis $axis tore from weld rep $rep",
+                    sculpted.vertices[rep * 3 + axis],
+                    sculpted.vertices[v * 3 + axis],
+                    0.00001f
+                )
+            }
         }
     }
 

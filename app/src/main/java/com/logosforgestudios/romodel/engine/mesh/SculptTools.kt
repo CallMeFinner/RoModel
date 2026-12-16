@@ -6,6 +6,7 @@ import com.logosforgestudios.romodel.engine.scene.SculptBrush
 import com.logosforgestudios.romodel.engine.scene.SculptFalloff
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tan
 
@@ -49,6 +50,48 @@ object SculptTools {
         return radiusWorld * viewportHeightPx / denom
     }
 
+
+    private data class WeldKey(val qx: Int, val qy: Int, val qz: Int)
+
+    fun weldGroupIds(vertices: FloatArray): IntArray {
+        val vCount = vertices.size / 3
+        val ids = IntArray(vCount)
+        val seen = HashMap<WeldKey, Int>(vCount * 2)
+        for (v in 0 until vCount) {
+            val p = v * 3
+            val key = WeldKey(
+                (vertices[p] * 10000f).roundToInt(),
+                (vertices[p + 1] * 10000f).roundToInt(),
+                (vertices[p + 2] * 10000f).roundToInt()
+            )
+            ids[v] = seen.getOrPut(key) { v }
+        }
+        return ids
+    }
+
+    fun syncCoincidentValues(vertices: FloatArray, values: FloatArray, mode: Int) {
+        val vCount = minOf(vertices.size / 3, values.size)
+        if (vCount <= 0) return
+        val ids = weldGroupIds(vertices)
+        val sums = HashMap<Int, Float>()
+        val counts = HashMap<Int, Int>()
+        for (v in 0 until vCount) {
+            val g = ids[v]
+            val cur = sums[g]
+            sums[g] = when {
+                cur == null -> values[v]
+                mode > 0 -> max(cur, values[v])
+                mode < 0 -> minOf(cur, values[v])
+                else -> cur + values[v]
+            }
+            counts[g] = (counts[g] ?: 0) + 1
+        }
+        for (v in 0 until vCount) {
+            val g = ids[v]
+            val total = sums[g] ?: values[v]
+            values[v] = if (mode == 0) total / (counts[g] ?: 1) else total
+        }
+    }
 
     fun falloff(t: Float, type: SculptFalloff): Float {
         val clamped = t.coerceIn(0f, 1f)
