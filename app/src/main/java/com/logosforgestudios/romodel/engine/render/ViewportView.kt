@@ -309,10 +309,10 @@ class ViewportPointerEngine(
     private fun flushPendingGizmoDrag(eventTimeMs: Long) {
         if (pendingGizmoAxis in 0..2 && abs(pendingGizmoDelta) > 1e-5f) {
             actions.onGizmoDrag(pendingGizmoAxis, pendingGizmoDelta, pendingGizmoTool)
+            lastGizmoFlushMs = eventTimeMs
         }
         pendingGizmoDelta = 0f
         pendingGizmoAxis = -1
-        lastGizmoFlushMs = eventTimeMs
     }
 
     private fun finishSingleFingerActionIfNeeded() {

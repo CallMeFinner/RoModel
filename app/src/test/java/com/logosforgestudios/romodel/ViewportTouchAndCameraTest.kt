@@ -323,4 +323,36 @@ class ViewportTouchAndCameraTest {
         assertEquals(0.5f, actions.gizmoDragDeltaSum, 0.0001f)
         assertEquals(1, actions.gizmoDragEndCalls)
     }
+
+    @Test
+    fun gizmoEmptyFlushDoesNotResetCoalescingTimer() {
+        val actions = FakeViewportActions().apply {
+            currentSelectedNodeId = "mesh-1"
+            pickedAxis = 0
+        }
+        val engine = ViewportPointerEngine(actions, touchSlop = 4f)
+
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 400f, 400f, pressed = true, changedToDown = true, isConsumed = false)),
+            eventTimeMs = 100L
+        )
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 410f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 104L
+        )
+        assertEquals(1, actions.gizmoDragCalls)
+
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 420f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 108L
+        )
+        assertEquals(1, actions.gizmoDragCalls)
+
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 430f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 116L
+        )
+        assertEquals(2, actions.gizmoDragCalls)
+        assertEquals(0.3f, actions.gizmoDragDeltaSum, 0.0001f)
+    }
 }
