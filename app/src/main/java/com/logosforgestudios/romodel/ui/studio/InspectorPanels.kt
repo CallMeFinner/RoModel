@@ -129,6 +129,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.logosforgestudios.romodel.engine.math.Vec3
+import com.logosforgestudios.romodel.engine.mesh.ScalpPaintMode
 import com.logosforgestudios.romodel.engine.scene.EnvironmentPreset
 import com.logosforgestudios.romodel.engine.scene.FilamentAoType
 import com.logosforgestudios.romodel.engine.scene.FilamentBloomBlendMode
@@ -1014,6 +1015,70 @@ fun InspectorPanel(
                             onUpdatePostProcess = { transform -> viewModel.updatePostProcess(transform) },
                             onApplyEnvironmentPreset = { preset -> viewModel.applyEnvironmentPreset(preset) }
                         )
+                    }
+
+                    state.interactionMode == InteractionMode.SCALP -> {
+                        CollapsibleSection(
+                            title = "Scalp Studio",
+                            icon = Icons.Rounded.Brush,
+                            initiallyExpanded = true,
+                            autoExpandTrigger = true
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "1. Paint Select over the scalp region. 2. Separate Scalp. 3. Paint Density where hair should grow (red = dense, blue = sparse).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = state.scalpPaintMode == ScalpPaintMode.SELECT,
+                                        onClick = { viewModel.setScalpPaintMode(ScalpPaintMode.SELECT) },
+                                        label = { Text("Select") }
+                                    )
+                                    FilterChip(
+                                        selected = state.scalpPaintMode == ScalpPaintMode.DENSITY,
+                                        onClick = { viewModel.setScalpPaintMode(ScalpPaintMode.DENSITY) },
+                                        label = { Text("Density") }
+                                    )
+                                    FilterChip(
+                                        selected = state.scalpSubtract,
+                                        onClick = { viewModel.setScalpSubtract(!state.scalpSubtract) },
+                                        label = { Text("Subtract") }
+                                    )
+                                    if (state.scalpPaintMode == ScalpPaintMode.DENSITY) {
+                                        FilterChip(
+                                            selected = state.scalpBlur,
+                                            onClick = { viewModel.setScalpBlur(!state.scalpBlur) },
+                                            label = { Text("Blur") }
+                                        )
+                                    }
+                                }
+                                LabeledCompactSlider(
+                                    label = "Brush Radius",
+                                    value = state.scalpBrushRadius,
+                                    valueRange = 0.03f..3.0f,
+                                    valueText = String.format("%.2f", state.scalpBrushRadius),
+                                    onValueChange = { viewModel.setScalpBrushRadius(it) }
+                                )
+                                Text(
+                                    text = "${state.scalpSelectedFaces.size} faces selected",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(onClick = { viewModel.clearScalpSelection() }) {
+                                        Text("Clear")
+                                    }
+                                    TextButton(onClick = { viewModel.invertScalpSelection() }) {
+                                        Text("Invert")
+                                    }
+                                    FilledTonalButton(onClick = { viewModel.separateScalpSelection() }) {
+                                        Text("Separate Scalp")
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     state.interactionMode == InteractionMode.SCULPT -> {

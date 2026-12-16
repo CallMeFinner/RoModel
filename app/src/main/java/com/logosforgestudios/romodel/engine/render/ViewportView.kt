@@ -19,6 +19,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import android.view.ViewConfiguration
 import com.logosforgestudios.romodel.engine.math.Vec3
+import com.logosforgestudios.romodel.engine.mesh.ScalpPaintMode
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
 import com.logosforgestudios.romodel.engine.scene.InteractionMode
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
@@ -91,6 +92,8 @@ class ViewportPointerEngine(
     private var lastMidX = 0f
     private var lastMidY = 0f
     private var lastSpan = 0f
+    private var pendingSculptHit: Vec3? = null
+    private var lastSculptFlushMs = -1000L
     private var pendingGizmoDelta = 0f
     private var pendingGizmoAxis = -1
     private var pendingGizmoTool: GizmoTool = GizmoTool.MOVE
@@ -148,18 +151,20 @@ class ViewportPointerEngine(
             val selId = actions.getSelectedNodeId()
             val tool = actions.getGizmoTool()
 
-            if (interaction == InteractionMode.SCULPT && selId != null) {
+            if ((interaction == InteractionMode.SCULPT || interaction == InteractionMode.SCALP) && selId != null) {
                 val hit = actions.pickMeshHit(selId, pos.x, pos.y)
                 if (hit != null) {
                     mode = GestureMode.SCULPT
                     activeSculptNodeId = selId
                     movedBeyondSlop = true
+                    pendingSculptHit = null
+                    lastSculptFlushMs = eventTimeMs
                     actions.onSculptStroke(selId, hit)
                     return consumedIds
                 }
             }
 
-            if (interaction != InteractionMode.SCULPT && selId != null && tool != GizmoTool.SELECT) {
+            if (interaction != InteractionMode.SCULPT && interaction != InteractionMode.SCALP && selId != null && tool != GizmoTool.SELECT) {
                 val hitAxis = actions.pickGizmoAxisAt(pos.x, pos.y)
                 if (hitAxis != -1) {
                     mode = GestureMode.GIZMO_DRAG
@@ -242,7 +247,13 @@ class ViewportPointerEngine(
                     if (nodeId != null) {
                         val hit = actions.pickMeshHit(nodeId, x, y)
                         if (hit != null) {
-                            actions.onSculptStroke(nodeId, hit)
+                            if (eventTimeMs - lastSculptFlushMs >= GIZMO_FLUSH_INTERVAL_MS) {
+                                pendingSculptHit = null
+                                lastSculptFlushMs = eventTimeMs
+                                actions.onSculptStroke(nodeId, hit)
+                            } else {
+                                pendingSculptHit = hit
+                            }
                         }
                     }
                 }
@@ -322,6 +333,12 @@ class ViewportPointerEngine(
             activeGizmoAxis = -1
             actions.onGizmoDragEnd()
         } else if (mode == GestureMode.SCULPT) {
+            val nodeId = activeSculptNodeId
+            val pending = pendingSculptHit
+            if (nodeId != null && pending != null) {
+                actions.onSculptStroke(nodeId, pending)
+            }
+            pendingSculptHit = null
             activeSculptNodeId = null
             actions.onSculptStrokeEnd()
         }
@@ -343,6 +360,9 @@ fun ViewportView(
     onGizmoDragEnd: () -> Unit,
     onSculptStroke: (nodeId: String, worldHitPos: Vec3) -> Unit,
     onSculptStrokeEnd: () -> Unit,
+    scalpSelectedFaces: Set<Int> = emptySet(),
+    scalpSelectionNodeId: String? = null,
+    scalpPaintMode: ScalpPaintMode = ScalpPaintMode.SELECT,
     onFpsUpdate: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -461,6 +481,9 @@ fun ViewportView(
             showGrid = showGrid,
             renderer = renderer,
             settings = settings,
+            scalpSelectedFaces = scalpSelectedFaces,
+            scalpSelectionNodeId = scalpSelectionNodeId,
+            scalpPaintMode = scalpPaintMode,
             onFpsUpdate = { fps -> currentOnFpsUpdate(fps) },
             onFilamentUnavailable = { filamentFailed = true },
             modifier = modifier.then(viewportTouchModifier)

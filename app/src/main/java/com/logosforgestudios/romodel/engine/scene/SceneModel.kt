@@ -334,6 +334,7 @@ enum class InteractionMode {
     EDIT_EDGE,
     EDIT_FACE,
     SCULPT,
+    SCALP,
     POSE
 }
 
@@ -504,7 +505,8 @@ data class MeshData(
     val uvs: FloatArray,
     val indices: IntArray,
     val vertexColors: FloatArray? = null,
-    val weights: Map<Int, List<VertexWeight>> = emptyMap()
+    val weights: Map<Int, List<VertexWeight>> = emptyMap(),
+    val hairDensity: FloatArray? = null
 ) {
     val vertexCount: Int
         get() = vertices.size / 3
@@ -556,7 +558,8 @@ data class MeshData(
         uvs = uvs.copyOf(),
         indices = indices.copyOf(),
         vertexColors = vertexColors?.copyOf(),
-        weights = weights.mapValues { (_, list) -> list.map { it.copy() } }
+        weights = weights.mapValues { (_, list) -> list.map { it.copy() } },
+        hairDensity = hairDensity?.copyOf()
     )
 
     override fun equals(other: Any?): Boolean {
@@ -568,7 +571,9 @@ data class MeshData(
             indices.contentEquals(other.indices) &&
             ((vertexColors == null && other.vertexColors == null) ||
                 (vertexColors != null && other.vertexColors != null && vertexColors.contentEquals(other.vertexColors))) &&
-            weights == other.weights
+            weights == other.weights &&
+            ((hairDensity == null && other.hairDensity == null) ||
+                (hairDensity != null && other.hairDensity != null && hairDensity.contentEquals(other.hairDensity)))
     }
 
     override fun hashCode(): Int {
@@ -578,6 +583,7 @@ data class MeshData(
         result = 31 * result + indices.contentHashCode()
         result = 31 * result + (vertexColors?.contentHashCode() ?: 0)
         result = 31 * result + weights.hashCode()
+        result = 31 * result + (hairDensity?.contentHashCode() ?: 0)
         return result
     }
 

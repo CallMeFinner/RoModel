@@ -60,6 +60,7 @@ import com.logosforgestudios.romodel.engine.io.ModelExchange
 import com.logosforgestudios.romodel.engine.math.Mat4
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.math.Vec4
+import com.logosforgestudios.romodel.engine.mesh.ScalpPaintMode
 import com.logosforgestudios.romodel.engine.scene.EnvironmentPreset
 import com.logosforgestudios.romodel.engine.scene.FilamentAoType
 import com.logosforgestudios.romodel.engine.scene.FilamentBloomBlendMode
@@ -126,7 +127,10 @@ private class RenderedOverlaySnapshot(
     val nearPlane: Float,
     val farPlane: Float,
     val outlineColorHex: Long,
-    val outlineThickness: Float
+    val outlineThickness: Float,
+    val scalpSelectedFaces: Set<Int>,
+    val scalpSelectionNodeId: String?,
+    val scalpPaintMode: ScalpPaintMode
 )
 
 private class RenderedOverlaySnapshotHolder {
@@ -150,7 +154,10 @@ private class RenderedOverlaySnapshotHolder {
             prev.nearPlane == next.nearPlane &&
             prev.farPlane == next.farPlane &&
             prev.outlineColorHex == next.outlineColorHex &&
-            prev.outlineThickness == next.outlineThickness
+            prev.outlineThickness == next.outlineThickness &&
+            prev.scalpSelectedFaces === next.scalpSelectedFaces &&
+            prev.scalpSelectionNodeId == next.scalpSelectionNodeId &&
+            prev.scalpPaintMode == next.scalpPaintMode
         ) return
         snapshot = next
         version++
@@ -168,6 +175,9 @@ fun FilamentViewportHost(
     showGrid: Boolean,
     renderer: ViewportRenderer,
     settings: StudioSettings,
+    scalpSelectedFaces: Set<Int> = emptySet(),
+    scalpSelectionNodeId: String? = null,
+    scalpPaintMode: ScalpPaintMode = ScalpPaintMode.SELECT,
     onFpsUpdate: (Int) -> Unit,
     onFilamentUnavailable: () -> Unit,
     modifier: Modifier = Modifier
@@ -182,6 +192,9 @@ fun FilamentViewportHost(
     val currentGizmoTool by rememberUpdatedState(gizmoTool)
     val currentShowGrid by rememberUpdatedState(showGrid)
     val currentSettings by rememberUpdatedState(settings)
+    val currentScalpSelectedFaces by rememberUpdatedState(scalpSelectedFaces)
+    val currentScalpSelectionNodeId by rememberUpdatedState(scalpSelectionNodeId)
+    val currentScalpPaintMode by rememberUpdatedState(scalpPaintMode)
     val currentOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
     val currentOnFilamentUnavailable by rememberUpdatedState(onFilamentUnavailable)
 
@@ -393,7 +406,10 @@ fun FilamentViewportHost(
                                 nearPlane = cam.nearPlane,
                                 farPlane = cam.farPlane,
                                 outlineColorHex = activeSettings.outlineColorHex,
-                                outlineThickness = activeSettings.outlineThickness
+                                outlineThickness = activeSettings.outlineThickness,
+                                scalpSelectedFaces = currentScalpSelectedFaces,
+                                scalpSelectionNodeId = currentScalpSelectionNodeId,
+                                scalpPaintMode = currentScalpPaintMode
                             )
                         )
 
@@ -479,6 +495,9 @@ fun FilamentViewportHost(
             val overlayActiveAxis = snap?.activeAxis ?: renderer.activeGizmoAxis
             val overlayOutlineColorHex = snap?.outlineColorHex ?: currentSettings.outlineColorHex
             val overlayOutlineThickness = snap?.outlineThickness ?: currentSettings.outlineThickness
+            val overlayScalpFaces = snap?.scalpSelectedFaces ?: currentScalpSelectedFaces
+            val overlayScalpNodeId = snap?.scalpSelectionNodeId ?: currentScalpSelectionNodeId
+            val overlayScalpPaintMode = snap?.scalpPaintMode ?: currentScalpPaintMode
             val aspect = w / h
             val eye = snap?.eye ?: renderer.camera.getEyePosition()
             val target = snap?.target ?: renderer.camera.target
@@ -526,6 +545,21 @@ fun FilamentViewportHost(
             }
 
 
+            if (overlayInteractionMode == InteractionMode.SCALP && selId != null) {
+                val scalpNode = overlayScene.findNode(selId)
+                if (scalpNode != null && scalpNode.visible) {
+                    drawScalpOverlay(
+                        scene = overlayScene,
+                        node = scalpNode,
+                        selectedFaces = if (overlayScalpNodeId == selId) overlayScalpFaces else emptySet(),
+                        showDensity = overlayScalpPaintMode == ScalpPaintMode.DENSITY,
+                        vp = vp,
+                        width = w,
+                        height = h
+                    )
+                }
+            }
+
             drawLightIconsOverlay(
                 scene = overlayScene,
                 selectedNodeId = selId,
@@ -538,7 +572,8 @@ fun FilamentViewportHost(
 
             if (selId != null &&
                 overlayGizmoTool != GizmoTool.SELECT &&
-                overlayInteractionMode != InteractionMode.SCULPT
+                overlayInteractionMode != InteractionMode.SCULPT &&
+                overlayInteractionMode != InteractionMode.SCALP
             ) {
                 val selNode = overlayScene.findNode(selId)
                 if (selNode != null && selNode.visible) {
@@ -1499,6 +1534,72 @@ private fun projectWorldToCanvas(world: Vec3, vp: Mat4, width: Float, height: Fl
     val sx = (ndcX + 1f) * 0.5f * width
     val sy = (1f - ndcY) * 0.5f * height
     return Offset(sx, sy)
+}
+
+
+private fun DrawScope.drawScalpOverlay(
+    scene: StudioScene,
+    node: SceneNode,
+    selectedFaces: Set<Int>,
+    showDensity: Boolean,
+    vp: Mat4,
+    width: Float,
+    height: Float
+) {
+    val mesh = node.mesh ?: return
+    if (mesh.triangleCount <= 0 || mesh.triangleCount > 16000) return
+    if (selectedFaces.isEmpty() && (!showDensity || mesh.hairDensity == null)) return
+    val world = scene.getWorldMatrix(node.id)
+    val vCount = mesh.vertexCount
+    val projected = arrayOfNulls<Offset>(vCount)
+    for (v in 0 until vCount) {
+        val b = v * 3
+        val wp = world.transformPoint(Vec3(mesh.vertices[b], mesh.vertices[b + 1], mesh.vertices[b + 2]))
+        projected[v] = projectWorldToCanvas(wp, vp, width, height)
+    }
+    val density = mesh.hairDensity
+    var face = 0
+    var t = 0
+    while (t + 2 < mesh.indices.size) {
+        val i0 = mesh.indices[t]
+        val i1 = mesh.indices[t + 1]
+        val i2 = mesh.indices[t + 2]
+        t += 3
+        val currentFace = face
+        face++
+        if (i0 !in 0 until vCount || i1 !in 0 until vCount || i2 !in 0 until vCount) continue
+        val p0 = projected[i0] ?: continue
+        val p1 = projected[i1] ?: continue
+        val p2 = projected[i2] ?: continue
+        if (showDensity && density != null) {
+            val avg = ((density.getOrNull(i0) ?: 0f) + (density.getOrNull(i1) ?: 0f) + (density.getOrNull(i2) ?: 0f)) / 3f
+            if (avg > 0.01f) {
+                val fill = Color(
+                    red = avg.coerceIn(0f, 1f),
+                    green = (0.85f - 0.55f * avg).coerceIn(0f, 1f),
+                    blue = (1f - avg).coerceIn(0f, 1f),
+                    alpha = 0.16f + 0.52f * avg
+                )
+                val path = Path()
+                path.moveTo(p0.x, p0.y)
+                path.lineTo(p1.x, p1.y)
+                path.lineTo(p2.x, p2.y)
+                path.close()
+                drawPath(path = path, color = fill)
+            }
+        }
+        if (currentFace in selectedFaces) {
+            val path = Path()
+            path.moveTo(p0.x, p0.y)
+            path.lineTo(p1.x, p1.y)
+            path.lineTo(p2.x, p2.y)
+            path.close()
+            drawPath(path = path, color = Color(1f, 0.55f, 0.1f, 0.48f))
+            drawLine(Color(1f, 0.62f, 0.15f, 0.95f), p0, p1, strokeWidth = 1.6f)
+            drawLine(Color(1f, 0.62f, 0.15f, 0.95f), p1, p2, strokeWidth = 1.6f)
+            drawLine(Color(1f, 0.62f, 0.15f, 0.95f), p2, p0, strokeWidth = 1.6f)
+        }
+    }
 }
 
 private fun DrawScope.drawMeshEdgesOverlay(

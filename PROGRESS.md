@@ -32,3 +32,9 @@
    - Swapped `RoModelIcons.Vulkan` for generic GPU chip glyph.
    - Added `LICENSES_AUDIT.md`, `THIRD_PARTY_NOTICES.md`, `app/src/main/assets/THIRD_PARTY_NOTICES.md`, and in-app Settings viewer.
    - **Verification:** Full `:app:testDebugUnitTest` + `:app:assembleDebug` + zero-Kotlin-comment check across all modified `.kt` files.
+
+## Scalp Tools Phase 1 (branch `feature/scalp-tools`, on top of viewport drag fix)
+
+- New Scalp interaction mode: brush face selection (add/subtract, clear, invert, orange highlight from the rendered-frame overlay snapshot), Separate Scalp into a new normal-offset node with remapped sub-mesh, and per-vertex hair density painting (add/subtract/blur, color overlay) persisted as `hairDensity` in project JSON and included in undo deep copies.
+- Scalp/sculpt strokes coalesce at 12ms with remainder flush on release and stroke interpolation, reusing the viewport drag fix approach.
+- **Verification:** `UNVERIFIED` — unit tests added (`ScalpToolsTest`, scalp coalescing in `ViewportTouchAndCameraTest`) but build/tests not run (no JDK/SDK/`gradlew` in the authoring environment); on-device behavior `UNVERIFIED` until CI compiles and kaizen retests on phone. Hair generation, flatten-to-UV, and texture baking are later phases.

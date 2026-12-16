@@ -230,6 +230,46 @@ class ViewportTouchAndCameraTest {
         assertEquals(1, actions.sculptStrokeEndCalls)
     }
 
+
+    @Test
+    fun scalpStrokeMovesCoalesceAndRemainderFlushesOnRelease() {
+        val actions = FakeViewportActions().apply {
+            currentInteractionMode = InteractionMode.SCALP
+            currentSelectedNodeId = "mesh-1"
+        }
+        val engine = ViewportPointerEngine(actions, touchSlop = 4f)
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 400f, 400f, pressed = true, changedToDown = true, isConsumed = false)),
+            eventTimeMs = 100L
+        )
+        assertEquals(1, actions.sculptStrokeCalls)
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 410f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 104L
+        )
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 420f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 108L
+        )
+        assertEquals(1, actions.sculptStrokeCalls)
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 430f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 120L
+        )
+        assertEquals(2, actions.sculptStrokeCalls)
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 440f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 124L
+        )
+        assertEquals(2, actions.sculptStrokeCalls)
+        engine.processEvent(
+            listOf(ViewportPointerSample(1L, 440f, 400f, pressed = false, changedToDown = false, isConsumed = false)),
+            eventTimeMs = 130L
+        )
+        assertEquals(3, actions.sculptStrokeCalls)
+        assertEquals(1, actions.sculptStrokeEndCalls)
+    }
+
     @Test
     fun orbitCameraRejectsNonFiniteInputsAndFramesPortraitAspect() {
         val cam = OrbitCamera()

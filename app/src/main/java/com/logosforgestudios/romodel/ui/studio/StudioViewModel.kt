@@ -24,6 +24,8 @@ import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.mesh.Axis
 import com.logosforgestudios.romodel.engine.mesh.MeshOperations
 import com.logosforgestudios.romodel.engine.mesh.PrimitiveGenerator
+import com.logosforgestudios.romodel.engine.mesh.ScalpPaintMode
+import com.logosforgestudios.romodel.engine.mesh.ScalpTools
 import com.logosforgestudios.romodel.engine.mesh.UvProjectionMode
 import com.logosforgestudios.romodel.engine.rig.RiggingEngine
 import com.logosforgestudios.romodel.engine.scene.AnimationClip
@@ -73,6 +75,7 @@ enum class InspectorTab(val label: String) {
     TRANSFORM("Transform"),
     MATERIAL("Material"),
     SCULPT("Sculpt"),
+    SCALP("Scalp"),
     RIG("Rig")
 }
 
@@ -98,6 +101,12 @@ data class StudioUiState(
     val sculptSymmetryY: Boolean = false,
     val sculptSymmetryZ: Boolean = false,
     val sculptFalloff: SculptFalloff = SculptFalloff.SMOOTH,
+    val scalpPaintMode: ScalpPaintMode = ScalpPaintMode.SELECT,
+    val scalpBrushRadius: Float = 0.45f,
+    val scalpSubtract: Boolean = false,
+    val scalpBlur: Boolean = false,
+    val scalpSelectedFaces: Set<Int> = emptySet(),
+    val scalpSelectionNodeId: String? = null,
     val activeTab: InspectorTab = InspectorTab.OUTLINER,
     val inspectorExpanded: Boolean = true,
     val timelineExpanded: Boolean = false,
@@ -161,6 +170,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var gizmoAccumDelta: Float = 0f
     private var sculptStrokeUndoCaptured = false
     private var lastSculptLocalHit: Vec3? = null
+    private var lastScalpLocalHit: Vec3? = null
     private var previousNonWireframeShading: ShadingMode = ShadingMode.PBR
 
 
@@ -645,7 +655,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         sculptStrokeUndoCaptured = false
         _uiState.update { state ->
             val validId = id?.takeIf { targetId -> state.scene.findNode(targetId) != null }
-            state.copy(selectedNodeId = validId, postProcessSelected = false)
+            state.copy(
+                selectedNodeId = validId,
+                postProcessSelected = false,
+                scalpSelectedFaces = if (validId == state.scalpSelectionNodeId) state.scalpSelectedFaces else emptySet(),
+                scalpSelectionNodeId = if (validId == state.scalpSelectionNodeId) state.scalpSelectionNodeId else null
+            )
         }
     }
 
@@ -1512,10 +1527,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             scene.copy(nodes = updatedNodes)
         }
+        _uiState.update { it.copy(scalpSelectedFaces = emptySet(), scalpSelectionNodeId = null) }
     }
 
     fun applySculptAt(worldHit: Vec3) {
         val state = _uiState.value
+        if (state.interactionMode == InteractionMode.SCALP) {
+            applyScalpPaintAt(worldHit)
+            return
+        }
         val target = state.selectedNodeId?.let { state.scene.findNode(it) }
             ?.takeIf { it.type == NodeType.MESH && it.mesh != null }
             ?: state.scene.nodes.firstOrNull { it.visible && !it.locked && it.type == NodeType.MESH && it.mesh != null }
@@ -1561,6 +1581,168 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun commitSculptStroke() {
         sculptStrokeUndoCaptured = false
         lastSculptLocalHit = null
+        lastScalpLocalHit = null
+    }
+
+    fun setScalpPaintMode(mode: ScalpPaintMode) {
+        sculptStrokeUndoCaptured = false
+        _uiState.update { it.copy(scalpPaintMode = mode) }
+    }
+
+    fun setScalpBrushRadius(radius: Float) {
+        _uiState.update { it.copy(scalpBrushRadius = radius.coerceIn(0.03f, 3.0f)) }
+    }
+
+    fun setScalpSubtract(subtract: Boolean) {
+        _uiState.update { it.copy(scalpSubtract = subtract) }
+    }
+
+    fun setScalpBlur(blur: Boolean) {
+        _uiState.update { it.copy(scalpBlur = blur) }
+    }
+
+    fun clearScalpSelection() {
+        _uiState.update {
+            it.copy(scalpSelectedFaces = emptySet(), scalpSelectionNodeId = null, statusMessage = "Scalp selection cleared")
+        }
+    }
+
+    fun invertScalpSelection() {
+        val state = _uiState.value
+        val nodeId = state.scalpSelectionNodeId ?: state.selectedNodeId ?: run {
+            setStatus("Select a mesh first")
+            return
+        }
+        val mesh = state.scene.findNode(nodeId)?.mesh ?: run {
+            setStatus("Selected node has no mesh")
+            return
+        }
+        val inverted = ScalpTools.invertSelection(state.scalpSelectedFaces, mesh.triangleCount)
+        _uiState.update {
+            it.copy(
+                scalpSelectedFaces = inverted,
+                scalpSelectionNodeId = nodeId,
+                statusMessage = "Scalp selection inverted (${inverted.size} faces)"
+            )
+        }
+    }
+
+    private fun applyScalpPaintAt(worldHit: Vec3) {
+        val state = _uiState.value
+        val target = state.selectedNodeId?.let { state.scene.findNode(it) }
+            ?.takeIf { it.type == NodeType.MESH && it.mesh != null }
+            ?: state.scene.nodes.firstOrNull { it.visible && !it.locked && it.type == NodeType.MESH && it.mesh != null }
+            ?: return
+        if (target.locked) {
+            setStatus("\"${target.name}\" is locked")
+            return
+        }
+        val mesh = target.mesh ?: return
+        if (state.selectedNodeId != target.id) {
+            _uiState.update { it.copy(selectedNodeId = target.id, postProcessSelected = false) }
+        }
+        val localHit = state.scene.getWorldMatrix(target.id).inverse().transformPoint(worldHit)
+        val prevHit = lastScalpLocalHit
+        lastScalpLocalHit = localHit
+        val hits = ArrayList<Vec3>()
+        if (prevHit != null) {
+            val dist = prevHit.distanceTo(localHit)
+            val step = (state.scalpBrushRadius * 0.5f).coerceAtLeast(0.01f)
+            val steps = (dist / step).toInt().coerceIn(1, 24)
+            for (i in 1..steps) {
+                hits.add(prevHit.lerp(localHit, i.toFloat() / steps.toFloat()))
+            }
+        } else {
+            hits.add(localHit)
+        }
+        when (state.scalpPaintMode) {
+            ScalpPaintMode.SELECT -> {
+                var next = if (state.scalpSelectionNodeId == target.id) state.scalpSelectedFaces else emptySet()
+                for (hit in hits) {
+                    val faces = ScalpTools.facesWithinBrush(mesh, hit, state.scalpBrushRadius)
+                    next = ScalpTools.applyFaceSelection(next, faces, state.scalpSubtract)
+                }
+                if (next == state.scalpSelectedFaces && state.scalpSelectionNodeId == target.id) return
+                _uiState.update {
+                    it.copy(scalpSelectedFaces = next, scalpSelectionNodeId = target.id)
+                }
+            }
+            ScalpPaintMode.DENSITY -> {
+                var painted = mesh
+                for (hit in hits) {
+                    painted = if (state.scalpBlur) {
+                        ScalpTools.blurDensity(painted, hit, state.scalpBrushRadius, 0.55f)
+                    } else {
+                        ScalpTools.paintDensity(painted, hit, state.scalpBrushRadius, 0.35f, state.scalpSubtract)
+                    }
+                }
+                if (painted === mesh) return
+                val shouldPushUndo = !sculptStrokeUndoCaptured
+                sculptStrokeUndoCaptured = true
+                mutateScene(undoLabel = if (shouldPushUndo) "Paint Hair Density" else null) { scene ->
+                    scene.copy(
+                        nodes = scene.nodes.map { node ->
+                            if (node.id == target.id) node.copy(mesh = painted) else node
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun separateScalpSelection() {
+        val state = _uiState.value
+        val sourceId = state.scalpSelectionNodeId ?: state.selectedNodeId
+        val source = sourceId?.let { state.scene.findNode(it) } ?: run {
+            setStatus("Select a mesh and paint a scalp region first")
+            return
+        }
+        if (source.locked) {
+            setStatus("\"${source.name}\" is locked")
+            return
+        }
+        val mesh = source.mesh ?: run {
+            setStatus("\"${source.name}\" has no editable mesh")
+            return
+        }
+        if (state.scalpSelectionNodeId != source.id || state.scalpSelectedFaces.isEmpty()) {
+            setStatus("Paint a scalp region first, then Separate")
+            return
+        }
+        val aabb = mesh.computeAABB()
+        val diagonal = (aabb.max - aabb.min).length()
+        val offset = (diagonal * 0.005f).coerceIn(0.002f, 0.03f)
+        val scalpMesh = ScalpTools.extractSubMesh(mesh, state.scalpSelectedFaces, offset) ?: run {
+            setStatus("Scalp selection is empty")
+            return
+        }
+        val scalpNode = SceneNode(
+            name = generateUniqueName(state.scene, "Scalp"),
+            type = NodeType.MESH,
+            parentId = source.parentId,
+            transform = source.transform.deepCopy(),
+            mesh = scalpMesh,
+            material = source.material.deepCopy().copy(doubleSided = true),
+            metadata = mapOf(
+                "romodel.role" to "scalp",
+                "romodel.sourceNodeId" to source.id
+            )
+        )
+        mutateScene(
+            undoLabel = "Separate Scalp",
+            newSelectedId = scalpNode.id,
+            updateSelection = true,
+            status = "Created \"${scalpNode.name}\" (${scalpMesh.triangleCount} faces) — paint Density for hair growth"
+        ) { scene ->
+            scene.copy(nodes = scene.nodes + scalpNode)
+        }
+        _uiState.update {
+            it.copy(
+                scalpSelectedFaces = emptySet(),
+                scalpSelectionNodeId = null,
+                scalpPaintMode = ScalpPaintMode.DENSITY
+            )
+        }
     }
 
 
@@ -1619,6 +1801,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             val nextTab = when (mode) {
                 InteractionMode.SCULPT -> InspectorTab.SCULPT
+                InteractionMode.SCALP -> InspectorTab.SCALP
                 InteractionMode.POSE -> InspectorTab.RIG
                 else -> state.activeTab
             }
@@ -1626,14 +1809,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val node = state.scene.findNode(id)
                 node != null && node.type == NodeType.MESH && node.mesh != null
             } ?: false
-            val autoSelectId = if (mode == InteractionMode.SCULPT && !selectedIsMesh) {
+            val autoSelectId = if ((mode == InteractionMode.SCULPT || mode == InteractionMode.SCALP) && !selectedIsMesh) {
                 state.scene.nodes.firstOrNull { it.visible && it.type == NodeType.MESH && it.mesh != null }?.id
             } else state.selectedNodeId
             state.copy(
                 interactionMode = mode,
                 activeTab = nextTab,
                 selectedNodeId = autoSelectId,
-                postProcessSelected = if (mode == InteractionMode.SCULPT && autoSelectId != null) false else state.postProcessSelected
+                postProcessSelected = if ((mode == InteractionMode.SCULPT || mode == InteractionMode.SCALP) && autoSelectId != null) false else state.postProcessSelected
             )
         }
     }
@@ -1929,6 +2112,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 canRedo = undoManager.canRedo,
                 isDirty = true,
                 statusMessage = "Undid $undoName",
+                scalpSelectedFaces = emptySet(),
+                scalpSelectionNodeId = null,
                 sceneVersion = current.sceneVersion + 1
             )
         }
@@ -1953,6 +2138,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 canRedo = undoManager.canRedo,
                 isDirty = true,
                 statusMessage = "Redid $redoName",
+                scalpSelectedFaces = emptySet(),
+                scalpSelectionNodeId = null,
                 sceneVersion = current.sceneVersion + 1
             )
         }
