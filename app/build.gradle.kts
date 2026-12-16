@@ -19,8 +19,8 @@ android {
         versionName = "1.0.0"
 
         ndk {
-            // Universal 32-bit (armeabi-v7a) + 64-bit (arm64-v8a, x86_64) APK
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+            // arm64-only build (modern Android phones)
+            abiFilters += listOf("arm64-v8a")
         }
 
         externalNativeBuild {

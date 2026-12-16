@@ -37,3 +37,6 @@ target_link_libraries(
     ${log-lib}
     ${android-lib}
 )
+
+# 16 KB page-size alignment (required on newer Android devices / Google Play)
+target_link_options(romodel_native PRIVATE -Wl,-z,max-page-size=16384)
