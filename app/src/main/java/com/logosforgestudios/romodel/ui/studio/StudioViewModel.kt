@@ -760,7 +760,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     name = generateUniqueName(state.scene, "${original.name}_Copy"),
                     parentId = remappedParent,
                     transform = copy.transform.copy(
-                        position = copy.transform.position + Vec3(0.5f, 0f, 0.5f)
+                        position = generateSequence(1) { it + 1 }.map { i -> copy.transform.position + Vec3(((rootNode.mesh?.computeAABB()?.let { b -> (b.max.x - b.min.x) * abs(rootNode.transform.scale.x) } ?: 1f) + 0.5f) * i, 0f, 0f) }.first { p -> state.scene.nodes.none { n -> n.parentId == rootNode.parentId && (n.transform.position - p).lengthSquared() < 0.01f } }
                     )
                 )
             } else {
