@@ -1,5 +1,8 @@
 package com.logosforgestudios.romodel.ui.theme
 
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.CompositionLocalProvider
 import android.os.Build
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -211,6 +214,34 @@ val RoModelShapes: Shapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
+private val DesktopColorScheme: ColorScheme = StudioDarkColorScheme.copy(
+    primary = Color(0xFF5B9BE6),
+    onPrimary = Color(0xFF0B1B2E),
+    primaryContainer = Color(0xFF3D5F8A),
+    onPrimaryContainer = Color.White,
+    background = Color(0xFF1D1D1D),
+    onBackground = Color(0xFFE6E6E6),
+    surface = Color(0xFF2B2B2B),
+    onSurface = Color(0xFFE6E6E6),
+    surfaceVariant = Color(0xFF383838),
+    onSurfaceVariant = Color(0xFFBDBDBD),
+    surfaceContainerLowest = Color(0xFF1D1D1D),
+    surfaceContainerLow = Color(0xFF252525),
+    surfaceContainer = Color(0xFF2B2B2B),
+    surfaceContainerHigh = Color(0xFF333333),
+    surfaceContainerHighest = Color(0xFF3D3D3D),
+    outline = Color(0xFF5A5A5A),
+    outlineVariant = Color(0xFF454545)
+)
+
+private val DesktopShapes = Shapes(
+    extraSmall = RoundedCornerShape(2.dp),
+    small = RoundedCornerShape(2.dp),
+    medium = RoundedCornerShape(3.dp),
+    large = RoundedCornerShape(4.dp),
+    extraLarge = RoundedCornerShape(6.dp)
+)
+
 @Composable
 fun RoModelTheme(
     preset: ThemePreset = ThemePreset.STUDIO_DARK,
@@ -227,12 +258,20 @@ fun RoModelTheme(
         }
         ThemePreset.STUDIO_DARK -> StudioDarkColorScheme
         ThemePreset.AMOLED_DARK -> AmoledDarkColorScheme
+        ThemePreset.DESKTOP -> DesktopColorScheme
     }
 
     MaterialTheme(
         colorScheme = colorScheme,
         typography = RoModelTypography,
-        shapes = RoModelShapes,
-        content = content
-    )
+        shapes = if (preset == ThemePreset.DESKTOP) DesktopShapes else RoModelShapes
+    ) {
+        // Desktop style packs the UI tighter, like a PC modelling tool.
+        val density = LocalDensity.current
+        val scale = if (preset == ThemePreset.DESKTOP) 0.88f else 1f
+        CompositionLocalProvider(
+            LocalDensity provides Density(density.density * scale, density.fontScale),
+            content = content
+        )
+    }
 }

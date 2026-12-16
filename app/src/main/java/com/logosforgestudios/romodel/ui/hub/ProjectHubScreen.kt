@@ -250,7 +250,8 @@ fun ProjectHubScreen(
                         val nextPreset = when (settings.themePreset) {
                             ThemePreset.DYNAMIC_MATERIAL_YOU -> ThemePreset.STUDIO_DARK
                             ThemePreset.STUDIO_DARK -> ThemePreset.AMOLED_DARK
-                            ThemePreset.AMOLED_DARK -> ThemePreset.DYNAMIC_MATERIAL_YOU
+                            ThemePreset.AMOLED_DARK -> ThemePreset.DESKTOP
+                            ThemePreset.DESKTOP -> ThemePreset.DYNAMIC_MATERIAL_YOU
                         }
                         onSettingsChanged(settings.copy(themePreset = nextPreset))
                     },
@@ -724,6 +725,7 @@ private fun StudioBrandSidebar(
                     ThemePreset.DYNAMIC_MATERIAL_YOU -> Icons.Rounded.Palette to "Material You"
                     ThemePreset.STUDIO_DARK -> Icons.Rounded.DarkMode to "Studio Dark"
                     ThemePreset.AMOLED_DARK -> Icons.Rounded.Contrast to "AMOLED Dark"
+                    ThemePreset.DESKTOP -> Icons.Rounded.Contrast to "Desktop"
                 }
 
                 Surface(

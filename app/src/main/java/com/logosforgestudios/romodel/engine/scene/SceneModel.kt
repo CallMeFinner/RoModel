@@ -383,7 +383,8 @@ enum class UnitSystem {
 enum class ThemePreset {
     DYNAMIC_MATERIAL_YOU,
     STUDIO_DARK,
-    AMOLED_DARK
+    AMOLED_DARK,
+    DESKTOP
 }
 
 data class Transform(

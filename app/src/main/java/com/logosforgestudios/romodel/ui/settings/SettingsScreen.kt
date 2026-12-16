@@ -943,7 +943,8 @@ private fun AppearanceWorkspacePane(
         listOf(
             ThemePreset.DYNAMIC_MATERIAL_YOU to "Material You",
             ThemePreset.STUDIO_DARK to "Studio Dark",
-            ThemePreset.AMOLED_DARK to "AMOLED Dark"
+            ThemePreset.AMOLED_DARK to "AMOLED Dark",
+            ThemePreset.DESKTOP to "Desktop"
         )
     }
     val unitOptions = remember {
@@ -986,12 +987,14 @@ private fun AppearanceWorkspacePane(
                 val themeCards = listOf(
                     Triple(ThemePreset.DYNAMIC_MATERIAL_YOU, "Material You", "Wallpaper palette (Default)"),
                     Triple(ThemePreset.STUDIO_DARK, "Studio Dark", "Neutral slate workspace"),
-                    Triple(ThemePreset.AMOLED_DARK, "AMOLED Black", "True black OLED contrast")
+                    Triple(ThemePreset.AMOLED_DARK, "AMOLED Black", "True black OLED contrast"),
+                    Triple(ThemePreset.DESKTOP, "Desktop", "Compact PC-style panels")
                 )
                 val swatches = listOf(
                     listOf(Color(0xFF8AB4F8), Color(0xFF1F2430), Color(0xFFA8C7FA)),
                     listOf(Color(0xFF5C8DF6), Color(0xFF17191E), Color(0xFF90A4AE)),
-                    listOf(Color(0xFF64B5F6), Color(0xFF000000), Color(0xFF121212))
+                    listOf(Color(0xFF64B5F6), Color(0xFF000000), Color(0xFF121212)),
+                    listOf(Color(0xFF5B9BE6), Color(0xFF2B2B2B), Color(0xFF454545))
                 )
                 themeCards.forEachIndexed { idx, (preset, label, desc) ->
                     val selected = settings.themePreset == preset

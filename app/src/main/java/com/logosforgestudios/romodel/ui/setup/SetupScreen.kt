@@ -1426,6 +1426,7 @@ private fun themePresetLabel(preset: ThemePreset): String = when (preset) {
     ThemePreset.DYNAMIC_MATERIAL_YOU -> "Material You"
     ThemePreset.STUDIO_DARK -> "Studio Dark"
     ThemePreset.AMOLED_DARK -> "AMOLED Black"
+    ThemePreset.DESKTOP -> "Desktop"
 }
 
 private fun unitSuffix(unitSystem: UnitSystem): String = when (unitSystem) {
