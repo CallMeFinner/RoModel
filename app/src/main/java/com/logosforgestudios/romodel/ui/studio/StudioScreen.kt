@@ -384,7 +384,9 @@ fun StudioScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 onFpsUpdate = { viewModel.setRenderFps(it) },
                                 onSelectNode = { viewModel.selectNode(it) },
-                                onGizmoDrag = { axis, delta, _ -> viewModel.applyGizmoDelta(axis, delta) },
+                                onGizmoDrag = { axis, delta, _ ->
+                                    viewModel.applyGizmoDelta(axis, delta)?.let { renderer.updateScene(it) }
+                                },
                                 onGizmoDragEnd = { viewModel.commitGizmoDrag() },
                                 onSculptStroke = { _, worldHitPos -> viewModel.applySculptAt(worldHitPos) },
                                 onSculptStrokeEnd = { viewModel.commitSculptStroke() },

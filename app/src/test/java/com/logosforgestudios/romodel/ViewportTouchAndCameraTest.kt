@@ -312,7 +312,7 @@ class ViewportTouchAndCameraTest {
     }
 
     @Test
-    fun gizmoDragDeltasCoalesceWithinFlushIntervalAndFlushRemainderOnRelease() {
+    fun gizmoDragDeltasCoalesceUntilFrameFlushAndFlushRemainderOnRelease() {
         val actions = FakeViewportActions().apply {
             currentSelectedNodeId = "mesh-1"
             pickedAxis = 0
@@ -329,8 +329,12 @@ class ViewportTouchAndCameraTest {
             listOf(ViewportPointerSample(1L, 410f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
             eventTimeMs = 104L
         )
+        assertEquals(0, actions.gizmoDragCalls)
+        engine.flushPendingGizmoDragForFrame()
         assertEquals(1, actions.gizmoDragCalls)
         assertEquals(0.1f, actions.gizmoDragDeltaSum, 0.0001f)
+        engine.flushPendingGizmoDragForFrame()
+        assertEquals(1, actions.gizmoDragCalls)
 
         engine.processEvent(
             listOf(ViewportPointerSample(1L, 420f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
@@ -346,6 +350,8 @@ class ViewportTouchAndCameraTest {
             listOf(ViewportPointerSample(1L, 440f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
             eventTimeMs = 120L
         )
+        assertEquals(1, actions.gizmoDragCalls)
+        engine.flushPendingGizmoDragForFrame()
         assertEquals(2, actions.gizmoDragCalls)
         assertEquals(0.4f, actions.gizmoDragDeltaSum, 0.0001f)
 

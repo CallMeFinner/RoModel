@@ -281,9 +281,6 @@ class ViewportPointerEngine(
                                 pendingGizmoTool = tool
                             }
                             pendingGizmoDelta += delta
-                            if (eventTimeMs - lastGizmoFlushMs >= GIZMO_FLUSH_INTERVAL_MS) {
-                                flushPendingGizmoDrag(eventTimeMs)
-                            }
                         }
                     }
                 }
@@ -326,6 +323,10 @@ class ViewportPointerEngine(
         mode = GestureMode.NONE
         primaryPointerId = -1L
         movedBeyondSlop = false
+    }
+
+    fun flushPendingGizmoDragForFrame() {
+        flushPendingGizmoDrag(lastEventTimeMs)
     }
 
     private fun flushPendingGizmoDrag(eventTimeMs: Long) {
@@ -531,6 +532,7 @@ fun ViewportView(
             scalpSelectionNodeId = scalpSelectionNodeId,
             scalpPaintMode = scalpPaintMode,
             onFpsUpdate = { fps -> currentOnFpsUpdate(fps) },
+            onBeforeRenderFrame = { pointerEngine.flushPendingGizmoDragForFrame() },
             onFilamentUnavailable = { filamentFailed = true },
             modifier = Modifier.fillMaxSize().then(viewportTouchModifier)
         )

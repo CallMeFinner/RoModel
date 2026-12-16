@@ -1185,12 +1185,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         setStatus("Reset transform to origin")
     }
 
-    fun applyGizmoDelta(axis: Int, delta: Float) {
-        if (!delta.isFinite() || abs(delta) < 1e-6f) return
+    fun applyGizmoDelta(axis: Int, delta: Float): StudioScene? {
+        if (!delta.isFinite() || abs(delta) < 1e-6f) return null
         val state = _uiState.value
-        val selectedId = state.selectedNodeId ?: return
-        val target = state.scene.findNode(selectedId) ?: return
-        if (target.locked || state.gizmoTool == GizmoTool.SELECT) return
+        val selectedId = state.selectedNodeId ?: return null
+        val target = state.scene.findNode(selectedId) ?: return null
+        if (target.locked || state.gizmoTool == GizmoTool.SELECT) return null
 
         val shouldPushUndo = !gizmoDragUndoCaptured
         if (shouldPushUndo) {
@@ -1239,7 +1239,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             GizmoTool.SELECT -> current
         }
 
-        mutateScene(undoLabel = if (shouldPushUndo) "${state.gizmoTool.name} ${target.name}" else null) { scene ->
+        return mutateScene(undoLabel = if (shouldPushUndo) "${state.gizmoTool.name} ${target.name}" else null) { scene ->
             val updatedNodes = scene.nodes.map { node ->
                 if (node.id == selectedId) node.copy(transform = nextTransform) else node
             }
@@ -2410,7 +2410,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         status: String? = null,
         coalesceWindowMs: Long = 0L,
         transform: (StudioScene) -> StudioScene
-    ) {
+    ): StudioScene {
         val current = _uiState.value
         if (undoLabel != null) {
             undoManager.pushSnapshot(undoLabel, current.scene, coalesceWindowMs)
@@ -2430,6 +2430,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 sceneVersion = state.sceneVersion + 1
             )
         }
+        return nextScene
     }
 
     private fun setStatus(message: String) {
