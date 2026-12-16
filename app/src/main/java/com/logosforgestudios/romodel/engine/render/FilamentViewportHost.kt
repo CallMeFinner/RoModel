@@ -170,7 +170,7 @@ fun FilamentViewportHost(
     }
 
     val surfaceView = remember(context) {
-        android.view.TextureView(context)
+        SurfaceView(context)
     }
 
     DisposableEffect(lifecycleOwner, surfaceView, session) {
