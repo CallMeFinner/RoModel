@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -125,6 +126,7 @@ import com.logosforgestudios.romodel.engine.math.AABB
 import com.logosforgestudios.romodel.engine.math.Vec3
 import com.logosforgestudios.romodel.engine.math.Vec4
 import com.logosforgestudios.romodel.engine.mcp.RoModelMcpServer
+import com.logosforgestudios.romodel.engine.mesh.ScalpPaintMode
 import com.logosforgestudios.romodel.engine.render.ViewportRenderer
 import com.logosforgestudios.romodel.engine.render.ViewportView
 import com.logosforgestudios.romodel.engine.scene.GizmoTool
@@ -377,7 +379,10 @@ fun StudioScreen(
                                 onGizmoDrag = { axis, delta, _ -> viewModel.applyGizmoDelta(axis, delta) },
                                 onGizmoDragEnd = { viewModel.commitGizmoDrag() },
                                 onSculptStroke = { _, worldHitPos -> viewModel.applySculptAt(worldHitPos) },
-                                onSculptStrokeEnd = { viewModel.commitSculptStroke() }
+                                onSculptStrokeEnd = { viewModel.commitSculptStroke() },
+                                scalpSelectedFaces = state.scalpSelectedFaces,
+                                scalpSelectionNodeId = state.scalpSelectionNodeId,
+                                scalpPaintMode = state.scalpPaintMode
                             )
 
                             if (state.vfxEmitters.isNotEmpty()) {
@@ -500,6 +505,21 @@ fun StudioScreen(
                                                 onSelectSubMode = { viewModel.setInteractionMode(it) },
                                                 onMeshOp = { op -> viewModel.runMeshOp(op) },
                                                 onShowTooltip = { viewModel.showTooltip(it) }
+                                            )
+                                        } else if (state.interactionMode == InteractionMode.SCALP) {
+                                            ScalpQuickActionBar(
+                                                paintMode = state.scalpPaintMode,
+                                                subtract = state.scalpSubtract,
+                                                blur = state.scalpBlur,
+                                                brushRadius = state.scalpBrushRadius,
+                                                selectedFaceCount = state.scalpSelectedFaces.size,
+                                                onSelectPaintMode = { viewModel.setScalpPaintMode(it) },
+                                                onToggleSubtract = { viewModel.setScalpSubtract(!state.scalpSubtract) },
+                                                onToggleBlur = { viewModel.setScalpBlur(!state.scalpBlur) },
+                                                onBrushRadiusChange = { viewModel.setScalpBrushRadius(it) },
+                                                onClear = { viewModel.clearScalpSelection() },
+                                                onInvert = { viewModel.invertScalpSelection() },
+                                                onSeparate = { viewModel.separateScalpSelection() }
                                             )
                                         } else if (state.interactionMode == InteractionMode.SCULPT) {
                                             SculptQuickActionBar(
@@ -1586,6 +1606,7 @@ private fun ModeSelectorPill(
         InteractionMode.EDIT_EDGE,
         InteractionMode.EDIT_FACE -> "Edit" to Icons.Rounded.Edit
         InteractionMode.SCULPT -> "Sculpt" to Icons.Rounded.Brush
+        InteractionMode.SCALP -> "Scalp" to Icons.Rounded.ContentCut
         InteractionMode.POSE -> "Pose" to Icons.Rounded.AccessibilityNew
     }
 
@@ -1626,12 +1647,14 @@ private fun ModeSelectorPill(
             Triple(InteractionMode.OBJECT, "Object Mode", "Select, move, rotate, scale, and arrange scene objects"),
             Triple(InteractionMode.EDIT_FACE, "Edit Mode", "Modify vertices, edges, and faces with extrude, bevel, and subdivide"),
             Triple(InteractionMode.SCULPT, "Sculpt Mode", "Sculpt meshes organically with Draw, Clay, Grab, Inflate, Pinch, Smooth & Symmetry"),
+            Triple(InteractionMode.SCALP, "Scalp Mode", "Paint a scalp region, separate it into a scalp object, and paint hair density"),
             Triple(InteractionMode.POSE, "Pose Mode", "Animate and pose skeletal rigs and bones")
         )
         val icons = listOf(
             Icons.Rounded.ViewInAr,
             Icons.Rounded.Edit,
             Icons.Rounded.Brush,
+            Icons.Rounded.ContentCut,
             Icons.Rounded.AccessibilityNew
         )
         AlertDialog(
@@ -2101,6 +2124,89 @@ private fun EditModeActionBar(
                     onClick = { onMeshOp(action.opId) },
                     onShowTooltip = onShowTooltip
                 )
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun ScalpQuickActionBar(
+    paintMode: ScalpPaintMode,
+    subtract: Boolean,
+    blur: Boolean,
+    brushRadius: Float,
+    selectedFaceCount: Int,
+    onSelectPaintMode: (ScalpPaintMode) -> Unit,
+    onToggleSubtract: () -> Unit,
+    onToggleBlur: () -> Unit,
+    onBrushRadiusChange: (Float) -> Unit,
+    onClear: () -> Unit,
+    onInvert: () -> Unit,
+    onSeparate: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+        tonalElevation = 6.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (paintMode == ScalpPaintMode.SELECT) {
+                FilledTonalButton(onClick = { onSelectPaintMode(ScalpPaintMode.SELECT) }) {
+                    Text("Select", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(onClick = { onSelectPaintMode(ScalpPaintMode.DENSITY) }) {
+                    Text("Density", style = MaterialTheme.typography.labelMedium)
+                }
+            } else {
+                TextButton(onClick = { onSelectPaintMode(ScalpPaintMode.SELECT) }) {
+                    Text("Select", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(onClick = { onSelectPaintMode(ScalpPaintMode.DENSITY) }) {
+                    Text("Density", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            TextButton(onClick = onToggleSubtract) {
+                Text(if (subtract) "Subtract" else "Add", style = MaterialTheme.typography.labelMedium)
+            }
+            if (paintMode == ScalpPaintMode.DENSITY) {
+                TextButton(onClick = onToggleBlur) {
+                    Text(if (blur) "Blur: On" else "Blur", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            TextButton(onClick = { onBrushRadiusChange(brushRadius * 0.8f) }) {
+                Text("Brush -", style = MaterialTheme.typography.labelMedium)
+            }
+            Text(
+                text = String.format("%.2f", brushRadius),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = { onBrushRadiusChange(brushRadius * 1.25f) }) {
+                Text("Brush +", style = MaterialTheme.typography.labelMedium)
+            }
+            if (paintMode == ScalpPaintMode.SELECT) {
+                Text(
+                    text = "$selectedFaceCount faces",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(onClick = onClear) {
+                    Text("Clear", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(onClick = onInvert) {
+                    Text("Invert", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(onClick = onSeparate) {
+                    Text("Separate Scalp", style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
     }

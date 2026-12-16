@@ -1296,6 +1296,9 @@ object ProjectStorage {
         if (mesh.vertexColors != null) {
             put("vertexColors", floatArrayToJson(mesh.vertexColors))
         }
+        if (mesh.hairDensity != null) {
+            put("hairDensity", floatArrayToJson(mesh.hairDensity))
+        }
         if (mesh.weights.isNotEmpty()) {
             put("weights", JSONObject().apply {
                 for ((vertIdx, list) in mesh.weights) {
@@ -1319,6 +1322,15 @@ object ProjectStorage {
         val uvs = jsonToFloatArray(obj.optJSONArray("uvs"), FloatArray(expectedUvSize))
         val indices = jsonToIntArray(obj.optJSONArray("indices"))
         val vertexColors = obj.optJSONArray("vertexColors")?.let { jsonToFloatArray(it, FloatArray(0)) }
+        val hairDensity = obj.optJSONArray("hairDensity")?.let { arr ->
+            val raw = jsonToFloatArray(arr, FloatArray(0))
+            val count = vertices.size / 3
+            if (raw.size == count) {
+                FloatArray(count) { i -> if (raw[i].isFinite()) raw[i].coerceIn(0f, 1f) else 0f }
+            } else {
+                null
+            }
+        }
 
         val weightsMap = LinkedHashMap<Int, List<VertexWeight>>()
         val weightsObj = obj.optJSONObject("weights")
@@ -1349,7 +1361,8 @@ object ProjectStorage {
             uvs = uvs,
             indices = indices,
             vertexColors = vertexColors,
-            weights = weightsMap
+            weights = weightsMap,
+            hairDensity = hairDensity
         )
     }
 
