@@ -21,8 +21,8 @@ class DragPerfPolicyTest {
         assertTrue(MotionQualityPolicy.isMotionActive(1000L, 900L))
         assertFalse(MotionQualityPolicy.isMotionActive(1000L, 700L))
         assertFalse(MotionQualityPolicy.isMotionActive(1000L, 0L))
-        assertEquals(0.65f, MotionQualityPolicy.dynamicMaxScale(true), 0.001f)
-        assertEquals(1.0f, MotionQualityPolicy.dynamicMaxScale(false), 0.001f)
+        assertEquals(0.5f, MotionQualityPolicy.dynamicMaxScale(true), 0.001f)
+        assertEquals(0.85f, MotionQualityPolicy.dynamicMaxScale(false), 0.001f)
         assertEquals(2, MotionQualityPolicy.overlayDelayFrames(true))
         assertEquals(1, MotionQualityPolicy.overlayDelayFrames(false))
     }

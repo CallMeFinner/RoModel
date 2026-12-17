@@ -6,9 +6,9 @@ import com.logosforgestudios.romodel.engine.scene.StudioScene
 object MotionQualityPolicy {
     const val MOTION_WINDOW_MS: Long = 250L
     const val MOTION_DYNAMIC_MIN_SCALE: Float = 0.35f
-    const val MOTION_DYNAMIC_MAX_SCALE: Float = 0.65f
+    const val MOTION_DYNAMIC_MAX_SCALE: Float = 0.5f
     const val IDLE_DYNAMIC_MIN_SCALE: Float = 0.5f
-    const val IDLE_DYNAMIC_MAX_SCALE: Float = 1.0f
+    const val IDLE_DYNAMIC_MAX_SCALE: Float = 0.85f
 
     fun isMotionActive(nowMs: Long, lastMotionMs: Long): Boolean =
         lastMotionMs > 0L && nowMs - lastMotionMs < MOTION_WINDOW_MS

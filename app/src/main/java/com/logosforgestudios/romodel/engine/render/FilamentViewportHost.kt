@@ -34,25 +34,32 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.android.filament.Box
 import com.google.android.filament.Camera
 import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.Filament
+import com.google.android.filament.IndexBuffer
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
+import com.google.android.filament.Material
+import com.google.android.filament.MaterialInstance
+import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.Skybox
 import com.google.android.filament.SwapChain
 import com.google.android.filament.Texture
 import com.google.android.filament.ToneMapper
+import com.google.android.filament.VertexBuffer
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
 import com.google.android.filament.android.UiHelper
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.MaterialProvider
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Utils
@@ -80,6 +87,7 @@ import com.logosforgestudios.romodel.engine.scene.StudioScene
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -234,6 +242,7 @@ fun FilamentViewportHost(
     val outlineCacheHolder = remember { SelectedOutlineCacheHolder() }
 
     var overlayFrameTick by remember { mutableLongStateOf(0L) }
+    var nativeOverlayActive by remember(settings.renderEngine) { mutableStateOf(false) }
     val overlaySnapshotHolder = remember(settings.renderEngine) { RenderedOverlaySnapshotHolder() }
     var initFailed by remember { mutableStateOf(false) }
     val arrowheadPath = remember { Path() }
@@ -284,14 +293,34 @@ fun FilamentViewportHost(
         var lastMotionMs = 0L
         var appliedMotionQuality = false
         var lastMotionScene: StudioScene? = null
+        var hasPresentedFrame = false
+        var hasReportedFps = false
+        var lastRenderMs = 0L
+        var surfaceDirty = true
+        var wasIdleSkipping = false
+        var lastRenderedScene: StudioScene? = null
+        var lastRenderedSelectedNodeId: String? = null
+        var lastRenderedShadingMode: ShadingMode? = null
+        var lastRenderedGizmoTool: GizmoTool? = null
+        var lastRenderedInteractionMode: InteractionMode? = null
+        var lastRenderedActiveAxis = Int.MIN_VALUE
+        var lastRenderedShowGrid: Boolean? = null
+        var lastRenderedSettings: StudioSettings? = null
+        var lastRenderedScalpFaces: Set<Int>? = null
+        var lastRenderedScalpNodeId: String? = null
+        var lastRenderedScalpPaintMode: ScalpPaintMode? = null
+        var lastRenderedSurfaceWidth = -1
+        var lastRenderedSurfaceHeight = -1
+        var lastLightCheckScene: StudioScene? = null
+        var lastLightCheckHasVisibleLight = false
 
-        fun applyRenderScaleIfNeeded() {
+        fun applyRenderScaleIfNeeded(): Boolean {
             val rawW = surfaceView.width
             val rawH = surfaceView.height
-            if (rawW <= 0 || rawH <= 0) return
+            if (rawW <= 0 || rawH <= 0) return false
             val scale = currentSettings.renderScale.coerceIn(0.5f, 1.0f)
             if (rawW == rawSurfaceWidth && rawH == rawSurfaceHeight && scale == appliedRenderScale) {
-                return
+                return false
             }
             rawSurfaceWidth = rawW
             rawSurfaceHeight = rawH
@@ -300,6 +329,8 @@ fun FilamentViewportHost(
             val desiredW = max(1, (rawSurfaceWidth * scale).toInt())
             val desiredH = max(1, (rawSurfaceHeight * scale).toInt())
             uiHelper.setDesiredSize(desiredW, desiredH)
+            surfaceDirty = true
+            return true
         }
 
         val layoutListener = android.view.View.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
@@ -352,6 +383,8 @@ fun FilamentViewportHost(
         uiHelper.renderCallback = object : UiHelper.RendererCallback {
             override fun onNativeWindowChanged(surface: Surface) {
                 activeSurface = surface
+                surfaceDirty = true
+                hasPresentedFrame = false
                 appliedSurfaceFrameRate = Float.NaN
                 appliedSurfaceTargetFps = Int.MIN_VALUE
                 applySurfaceFrameRate(surface, currentSettings.targetFps)
@@ -375,6 +408,8 @@ fun FilamentViewportHost(
                     }
                 }
                 activeSurface = null
+                surfaceDirty = true
+                hasPresentedFrame = false
                 appliedSurfaceFrameRate = Float.NaN
                 appliedSurfaceTargetFps = Int.MIN_VALUE
                 runCatching {
@@ -390,6 +425,7 @@ fun FilamentViewportHost(
             override fun onResized(width: Int, height: Int) {
                 surfaceWidth = max(width, 1)
                 surfaceHeight = max(height, 1)
+                surfaceDirty = true
                 session.view.viewport = Viewport(0, 0, surfaceWidth, surfaceHeight)
                 val rawW = surfaceView.width
                 val rawH = surfaceView.height
@@ -457,7 +493,8 @@ fun FilamentViewportHost(
                 }
                 lastMotionScene = activeScene
                 val motionActive = MotionQualityPolicy.isMotionActive(frameNowMs, lastMotionMs)
-                if (motionActive != appliedMotionQuality) {
+                val motionQualityChanged = motionActive != appliedMotionQuality
+                if (motionQualityChanged) {
                     appliedMotionQuality = motionActive
                     session.view.dynamicResolutionOptions = session.view.dynamicResolutionOptions.apply {
                         enabled = true
@@ -470,6 +507,45 @@ fun FilamentViewportHost(
                         overlaySnapshotHolder.flush()
                     }
                 }
+
+                val inputsChanged = surfaceDirty ||
+                    !hasReportedFps ||
+                    cameraChanged ||
+                    motionQualityChanged ||
+                    activeScene !== lastRenderedScene ||
+                    currentSelectedNodeId != lastRenderedSelectedNodeId ||
+                    activeShadingMode != lastRenderedShadingMode ||
+                    currentGizmoTool != lastRenderedGizmoTool ||
+                    currentInteractionMode != lastRenderedInteractionMode ||
+                    renderer.activeGizmoAxis != lastRenderedActiveAxis ||
+                    currentShowGrid != lastRenderedShowGrid ||
+                    activeSettings !== lastRenderedSettings ||
+                    currentScalpSelectedFaces !== lastRenderedScalpFaces ||
+                    currentScalpSelectionNodeId != lastRenderedScalpNodeId ||
+                    currentScalpPaintMode != lastRenderedScalpPaintMode ||
+                    surfaceWidth != lastRenderedSurfaceWidth ||
+                    surfaceHeight != lastRenderedSurfaceHeight
+                val hasPendingWork = session.hasPendingWork()
+                val surfaceReady = uiHelper.isReadyToRender && session.swapChain != null
+                if (!IdleFramePolicy.shouldRender(
+                        inputsChanged = inputsChanged,
+                        motionActive = motionActive,
+                        hasPendingWork = hasPendingWork,
+                        hasPresentedFrame = hasPresentedFrame,
+                        surfaceReady = surfaceReady,
+                        nowMs = frameNowMs,
+                        lastRenderMs = lastRenderMs
+                    )
+                ) {
+                    wasIdleSkipping = true
+                    return
+                }
+                val heartbeatRender = IdleFramePolicy.isHeartbeatRender(
+                    inputsChanged = inputsChanged,
+                    motionActive = motionActive,
+                    hasPendingWork = hasPendingWork,
+                    hasPresentedFrame = hasPresentedFrame
+                )
 
                 if (!hasLastCamSnapshot || camHash != lastCamHash) {
                     hasLastCamSnapshot = true
@@ -539,6 +615,32 @@ fun FilamentViewportHost(
                     session.applyMotionQuality(true, activeScene.postProcess, activeShadingMode)
                 }
 
+                val nativeActiveNow = session.syncNativeOverlay(
+                    scene = presentedScene,
+                    selectedNodeId = currentSelectedNodeId,
+                    gizmoTool = currentGizmoTool,
+                    interactionMode = currentInteractionMode,
+                    activeAxis = renderer.activeGizmoAxis,
+                    eye = finalEye,
+                    settings = activeSettings,
+                    fovDeg = safeFov,
+                    viewportHeightPx = surfaceHeight.toFloat()
+                )
+                if (nativeActiveNow != nativeOverlayActive) {
+                    nativeOverlayActive = nativeActiveNow
+                }
+
+                if (presentedScene !== lastLightCheckScene) {
+                    lastLightCheckScene = presentedScene
+                    lastLightCheckHasVisibleLight = presentedScene.nodes.any {
+                        it.visible && it.type == NodeType.LIGHT && it.light != null
+                    }
+                }
+                val composeOverlayNeeded = !nativeActiveNow ||
+                    activeShadingMode == ShadingMode.WIREFRAME ||
+                    activeShadingMode == ShadingMode.XRAY ||
+                    currentInteractionMode == InteractionMode.SCALP ||
+                    lastLightCheckHasVisibleLight
 
                 val sc = session.swapChain
                 if (uiHelper.isReadyToRender && sc != null) {
@@ -549,28 +651,57 @@ fun FilamentViewportHost(
                             pendingOverlaySnapshot,
                             MotionQualityPolicy.overlayDelayFrames(motionActive)
                         )
+                        if (!motionActive && inputsChanged && composeOverlayNeeded) {
+                            overlaySnapshotHolder.flush()
+                        }
 
                         if (!vulkanHealthMarked) {
                             vulkanHealthMarked = true
                             VulkanSafetyGuard.markVulkanHealthy(context)
                         }
 
-                        frameCount++
-                        val elapsedNs = frameTimeNanos - lastFpsTimestampNs
-                        if (elapsedNs >= FILAMENT_FPS_INTERVAL_NS) {
-                            val fps = FrameRatePolicy.measuredFps(frameCount, elapsedNs)
-                                .coerceAtLeast(1)
-                            currentOnFpsUpdate(fps)
-                            frameCount = 0
-                            lastFpsTimestampNs = frameTimeNanos
+                        hasPresentedFrame = true
+                        surfaceDirty = false
+                        lastRenderMs = frameNowMs
+                        lastRenderedScene = activeScene
+                        lastRenderedSelectedNodeId = currentSelectedNodeId
+                        lastRenderedShadingMode = activeShadingMode
+                        lastRenderedGizmoTool = currentGizmoTool
+                        lastRenderedInteractionMode = currentInteractionMode
+                        lastRenderedActiveAxis = renderer.activeGizmoAxis
+                        lastRenderedShowGrid = currentShowGrid
+                        lastRenderedSettings = activeSettings
+                        lastRenderedScalpFaces = currentScalpSelectedFaces
+                        lastRenderedScalpNodeId = currentScalpSelectionNodeId
+                        lastRenderedScalpPaintMode = currentScalpPaintMode
+                        lastRenderedSurfaceWidth = surfaceWidth
+                        lastRenderedSurfaceHeight = surfaceHeight
+
+                        if (!heartbeatRender) {
+                            if (wasIdleSkipping) {
+                                wasIdleSkipping = false
+                                frameCount = 0
+                                lastFpsTimestampNs = frameTimeNanos
+                            }
+                            frameCount++
+                            val elapsedNs = frameTimeNanos - lastFpsTimestampNs
+                            if (elapsedNs >= FILAMENT_FPS_INTERVAL_NS) {
+                                val fps = FrameRatePolicy.measuredFps(frameCount, elapsedNs)
+                                    .coerceAtLeast(1)
+                                currentOnFpsUpdate(fps)
+                                hasReportedFps = true
+                                frameCount = 0
+                                lastFpsTimestampNs = frameTimeNanos
+                            }
                         }
                     }
                 }
 
-
                 if (overlaySnapshotHolder.version != lastOverlayTickVersion) {
                     lastOverlayTickVersion = overlaySnapshotHolder.version
-                    overlayFrameTick++
+                    if (composeOverlayNeeded) {
+                        overlayFrameTick++
+                    }
                 }
             }
         }
@@ -580,6 +711,7 @@ fun FilamentViewportHost(
                 Lifecycle.Event.ON_RESUME -> {
                     if (!isRunning) {
                         isRunning = true
+                        surfaceDirty = true
                         frameCount = 0
                         lastFpsTimestampNs = System.nanoTime()
                         framePacer.reset()
@@ -620,6 +752,7 @@ fun FilamentViewportHost(
                 .drawBehind {
                     @Suppress("UNUSED_VARIABLE")
                     val tick = overlayFrameTick
+                    val nativeActive = nativeOverlayActive
                     val w = size.width
                     val h = size.height
                     if (w <= 1f || h <= 1f) return@drawBehind
@@ -641,6 +774,15 @@ fun FilamentViewportHost(
                 renderer.camera.getProjectionMatrix(w / h) * renderer.camera.getViewMatrix()
                 )
 
+            if (nativeActive &&
+                overlayShadingMode != ShadingMode.WIREFRAME &&
+                overlayShadingMode != ShadingMode.XRAY &&
+                overlayInteractionMode != InteractionMode.SCALP &&
+                overlayScene.nodes.none { it.visible && it.type == NodeType.LIGHT && it.light != null }
+            ) {
+                return@drawBehind
+            }
+
 
             if (overlayShadingMode == ShadingMode.WIREFRAME || overlayShadingMode == ShadingMode.XRAY) {
                 drawMeshEdgesOverlay(
@@ -655,7 +797,7 @@ fun FilamentViewportHost(
 
 
             val selId = overlaySelectedNodeId
-            if (selId != null) {
+            if (!nativeActive && selId != null) {
                 val selNode = overlayScene.findNode(selId)
                 if (selNode != null && selNode.visible) {
                     val outlineColor = Color(overlayOutlineColorHex)
@@ -701,7 +843,7 @@ fun FilamentViewportHost(
             )
 
 
-            if (selId != null &&
+            if (!nativeActive && selId != null &&
                 overlayGizmoTool != GizmoTool.SELECT &&
                 overlayInteractionMode != InteractionMode.SCULPT &&
                 overlayInteractionMode != InteractionMode.SCALP
@@ -785,7 +927,6 @@ private class FilamentSession private constructor(
     private var lastRebuildFinishedMs: Long = 0L
     private var lastRebuildDurationMs: Long = 0L
     private var motionQualityApplied: Boolean = false
-    private var motionQualityPostProcess: PostProcessSettings? = null
     private var mergedCacheScene: StudioScene? = null
     private var mergedCachePresented: StudioScene? = null
     private var mergedCacheResult: StudioScene? = null
@@ -794,6 +935,32 @@ private class FilamentSession private constructor(
     private val meshGeometryHashCache = java.util.IdentityHashMap<com.logosforgestudios.romodel.engine.scene.MeshData, Int>()
     var lastTextureFailureUri: String? = null
         private set
+    var nativeOverlayActive: Boolean = false
+        private set
+    private var nativeOverlayFailed = false
+    private var overlayMaterialInstance: MaterialInstance? = null
+    private var overlayEntity: Int = 0
+    private var overlayVertexBuffer: VertexBuffer? = null
+    private var overlayIndexBuffer: IndexBuffer? = null
+    private var overlayVertexCapacity: Int = 0
+    private var overlayIndexCapacity: Int = 0
+    private var overlayInScene = false
+    private var overlayRequiredAttributes: Set<VertexBuffer.VertexAttribute> = emptySet()
+    private val overlayBuilder = RibbonBuilder()
+    private val overlayOutlineCacheHolder = SelectedOutlineCacheHolder()
+    private var overlayVertexUploadBuffer: ByteBuffer? = null
+    private var overlayIndexUploadBuffer: ByteBuffer? = null
+    private var lastOverlayScene: StudioScene? = null
+    private var lastOverlaySelectedNodeId: String? = null
+    private var lastOverlayGizmoTool: GizmoTool? = null
+    private var lastOverlayInteractionMode: InteractionMode? = null
+    private var lastOverlayActiveAxis: Int = Int.MIN_VALUE
+    private var lastOverlayEye: Vec3? = null
+    private var lastOverlayOutlineColorHex: Long = Long.MIN_VALUE
+    private var lastOverlayOutlineThickness: Float = Float.NaN
+    private var lastOverlayFovDeg: Float = Float.NaN
+    private var lastOverlayViewportHeightPx: Float = Float.NaN
+    private var lastOverlayIndexCount: Int = -1
 
     companion object {
         fun create(context: Context, renderEngine: RenderEngine): FilamentSession {
@@ -828,8 +995,8 @@ private class FilamentSession private constructor(
             view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
                 enabled = true
                 quality = View.QualityLevel.MEDIUM
-                minScale = 0.5f
-                maxScale = 1.0f
+                minScale = MotionQualityPolicy.IDLE_DYNAMIC_MIN_SCALE
+                maxScale = MotionQualityPolicy.IDLE_DYNAMIC_MAX_SCALE
                 sharpness = 0.9f
             }
             view.renderQuality = view.renderQuality.apply {
@@ -1129,12 +1296,15 @@ private class FilamentSession private constructor(
         }
     }
 
+    fun hasPendingWork(): Boolean =
+        pendingMaterialScene != null ||
+            pendingGeometryScene != null ||
+            lastFailedSignature != Int.MIN_VALUE
+
     fun applyMotionQuality(motionActive: Boolean, pp: PostProcessSettings, shadingMode: ShadingMode) {
         if (destroyed) return
-        if (motionQualityApplied == motionActive && motionQualityPostProcess === pp && motionActive) return
         if (!motionActive && !motionQualityApplied) return
         motionQualityApplied = motionActive
-        motionQualityPostProcess = pp
         runCatching {
             view.ambientOcclusionOptions = view.ambientOcclusionOptions.apply {
                 enabled = if (motionActive) false else pp.ssaoEnabled
@@ -1142,7 +1312,325 @@ private class FilamentSession private constructor(
             view.bloomOptions = view.bloomOptions.apply {
                 enabled = if (motionActive || shadingMode == ShadingMode.SOLID) false else pp.bloomEnabled
             }
+            view.setShadowingEnabled(if (motionActive) false else pp.shadowingEnabled)
+            view.setShadowType(
+                if (motionActive) View.ShadowType.PCF else pp.shadowType.toFilamentShadowType()
+            )
+            view.setScreenSpaceRefractionEnabled(
+                if (motionActive) false else pp.screenSpaceRefraction
+            )
+            view.renderQuality = view.renderQuality.apply {
+                hdrColorBuffer = if (motionActive) {
+                    View.QualityLevel.LOW
+                } else {
+                    pp.hdrQuality.toFilamentQuality()
+                }
+            }
         }.onFailure { err -> Log.w(FILAMENT_TAG, "Failed applying motion quality: ${err.message}") }
+    }
+
+    fun syncNativeOverlay(
+        scene: StudioScene,
+        selectedNodeId: String?,
+        gizmoTool: GizmoTool,
+        interactionMode: InteractionMode,
+        activeAxis: Int,
+        eye: Vec3,
+        settings: StudioSettings,
+        fovDeg: Float,
+        viewportHeightPx: Float
+    ): Boolean {
+        if (destroyed || nativeOverlayFailed) return false
+        val result = runCatching {
+            ensureNativeOverlay()
+            if (nativeOverlayActive &&
+                scene === lastOverlayScene &&
+                selectedNodeId == lastOverlaySelectedNodeId &&
+                gizmoTool == lastOverlayGizmoTool &&
+                interactionMode == lastOverlayInteractionMode &&
+                activeAxis == lastOverlayActiveAxis &&
+                eye == lastOverlayEye &&
+                settings.outlineColorHex == lastOverlayOutlineColorHex &&
+                settings.outlineThickness == lastOverlayOutlineThickness &&
+                fovDeg == lastOverlayFovDeg &&
+                viewportHeightPx == lastOverlayViewportHeightPx &&
+                lastOverlayIndexCount >= 0
+            ) {
+                return@runCatching true
+            }
+            overlayBuilder.reset()
+            val node = selectedNodeId?.let { scene.findNode(it) }
+            if (node != null && node.visible) {
+                val cache = node.mesh?.let { overlayOutlineCacheHolder.cacheFor(it) }
+                NativeOverlayGeometry.addSelectionOutline(
+                    builder = overlayBuilder,
+                    scene = scene,
+                    node = node,
+                    outlineCache = cache,
+                    eye = eye,
+                    outlineColorHex = settings.outlineColorHex,
+                    outlineThickness = settings.outlineThickness,
+                    fovDeg = fovDeg,
+                    viewportHeightPx = viewportHeightPx
+                )
+                if (gizmoTool != GizmoTool.SELECT &&
+                    interactionMode != InteractionMode.SCULPT &&
+                    interactionMode != InteractionMode.SCALP
+                ) {
+                    NativeOverlayGeometry.addTransformGizmo(
+                        builder = overlayBuilder,
+                        scene = scene,
+                        node = node,
+                        tool = gizmoTool,
+                        activeAxis = activeAxis,
+                        eye = eye,
+                        fovDeg = fovDeg,
+                        viewportHeightPx = viewportHeightPx
+                    )
+                }
+            }
+            uploadNativeOverlay()
+            lastOverlayScene = scene
+            lastOverlaySelectedNodeId = selectedNodeId
+            lastOverlayGizmoTool = gizmoTool
+            lastOverlayInteractionMode = interactionMode
+            lastOverlayActiveAxis = activeAxis
+            lastOverlayEye = eye
+            lastOverlayOutlineColorHex = settings.outlineColorHex
+            lastOverlayOutlineThickness = settings.outlineThickness
+            lastOverlayFovDeg = fovDeg
+            lastOverlayViewportHeightPx = viewportHeightPx
+            lastOverlayIndexCount = overlayBuilder.indexCount
+            true
+        }
+        result.onFailure { err ->
+            Log.w(FILAMENT_TAG, "Native overlay unavailable, keeping Compose outline and gizmo: ${err.message}")
+            disableNativeOverlay()
+        }
+        return result.getOrDefault(false)
+    }
+
+    private fun ensureNativeOverlay() {
+        if (nativeOverlayActive) return
+        val key = MaterialProvider.MaterialKey().apply {
+            unlit = true
+            doubleSided = true
+            hasVertexColors = true
+            alphaMode = 0
+        }
+        val uvMap = intArrayOf(0)
+        runCatching { key.constrainMaterial(uvMap) }
+        val instance = materialProvider.createMaterialInstance(
+            key, uvMap, "romodel-native-overlay", null
+        ) ?: error("Ubershader overlay material instance was null")
+        overlayMaterialInstance = instance
+        instance.setDepthCulling(false)
+        instance.setDepthWrite(false)
+        instance.setCullingMode(Material.CullingMode.NONE)
+        runCatching { instance.setDoubleSided(true) }
+        runCatching {
+            if (instance.material.hasParameter("baseColorFactor")) {
+                instance.setParameter("baseColorFactor", 1f, 1f, 1f, 1f)
+            }
+        }
+        val required = instance.material.requiredAttributes ?: emptySet()
+        val supported = setOf(
+            VertexBuffer.VertexAttribute.POSITION,
+            VertexBuffer.VertexAttribute.COLOR,
+            VertexBuffer.VertexAttribute.UV0,
+            VertexBuffer.VertexAttribute.TANGENTS
+        )
+        check(required.all { it in supported }) {
+            "Ubershader overlay requires unsupported attributes: $required"
+        }
+        overlayRequiredAttributes = required
+        Log.i(FILAMENT_TAG, "Native overlay material required attributes: $required")
+        createOverlayBuffers(16384, 24576)
+        val entity = EntityManager.get().create()
+        overlayEntity = entity
+        val initialVertexBuffer = overlayVertexBuffer ?: error("Overlay vertex buffer was null")
+        val initialIndexBuffer = overlayIndexBuffer ?: error("Overlay index buffer was null")
+        RenderableManager.Builder(1)
+            .geometry(
+                0,
+                RenderableManager.PrimitiveType.TRIANGLES,
+                initialVertexBuffer,
+                initialIndexBuffer,
+                0,
+                0
+            )
+            .material(0, instance)
+            .boundingBox(Box(0f, 0f, 0f, 10000f, 10000f, 10000f))
+            .culling(false)
+            .castShadows(false)
+            .receiveShadows(false)
+            .fog(false)
+            .priority(7)
+            .blendOrder(0, 32767)
+            .globalBlendOrderEnabled(0, true)
+            .build(engine, entity)
+        nativeOverlayActive = true
+    }
+
+    private fun createOverlayBuffers(vertexCapacity: Int, indexCapacity: Int) {
+        val vertexBuilder = VertexBuffer.Builder()
+            .vertexCount(vertexCapacity)
+            .bufferCount(1)
+            .attribute(
+                VertexBuffer.VertexAttribute.POSITION,
+                0,
+                VertexBuffer.AttributeType.FLOAT3,
+                RibbonBuilder.POSITION_OFFSET_BYTES,
+                RibbonBuilder.STRIDE_BYTES
+            )
+            .attribute(
+                VertexBuffer.VertexAttribute.COLOR,
+                0,
+                VertexBuffer.AttributeType.FLOAT4,
+                RibbonBuilder.COLOR_OFFSET_BYTES,
+                RibbonBuilder.STRIDE_BYTES
+            )
+        if (VertexBuffer.VertexAttribute.UV0 in overlayRequiredAttributes) {
+            vertexBuilder.attribute(
+                VertexBuffer.VertexAttribute.UV0,
+                0,
+                VertexBuffer.AttributeType.FLOAT2,
+                RibbonBuilder.UV_OFFSET_BYTES,
+                RibbonBuilder.STRIDE_BYTES
+            )
+        }
+        if (VertexBuffer.VertexAttribute.TANGENTS in overlayRequiredAttributes) {
+            vertexBuilder.attribute(
+                VertexBuffer.VertexAttribute.TANGENTS,
+                0,
+                VertexBuffer.AttributeType.FLOAT4,
+                RibbonBuilder.TANGENTS_OFFSET_BYTES,
+                RibbonBuilder.STRIDE_BYTES
+            )
+        }
+        overlayVertexBuffer = vertexBuilder.build(engine)
+        overlayIndexBuffer = IndexBuffer.Builder()
+            .indexCount(indexCapacity)
+            .bufferType(IndexBuffer.Builder.IndexType.UINT)
+            .build(engine)
+        overlayVertexCapacity = vertexCapacity
+        overlayIndexCapacity = indexCapacity
+    }
+
+    private fun uploadNativeOverlay() {
+        val vertexCount = overlayBuilder.vertexCount
+        val indexCount = overlayBuilder.indexCount
+        if (vertexCount <= 0 || indexCount <= 0) {
+            if (overlayInScene && overlayEntity != 0) {
+                filamentScene.removeEntity(overlayEntity)
+                overlayInScene = false
+            }
+            return
+        }
+        if (vertexCount > overlayVertexCapacity || indexCount > overlayIndexCapacity) {
+            var nextVertexCapacity = max(overlayVertexCapacity, 1024)
+            while (nextVertexCapacity < vertexCount) nextVertexCapacity *= 2
+            var nextIndexCapacity = max(overlayIndexCapacity, 1536)
+            while (nextIndexCapacity < indexCount) nextIndexCapacity *= 2
+            val oldVertexBuffer = overlayVertexBuffer
+            val oldIndexBuffer = overlayIndexBuffer
+            createOverlayBuffers(nextVertexCapacity, nextIndexCapacity)
+            oldVertexBuffer?.let { runCatching { engine.destroyVertexBuffer(it) } }
+            oldIndexBuffer?.let { runCatching { engine.destroyIndexBuffer(it) } }
+        }
+        val vertexBytes = vertexCount * RibbonBuilder.STRIDE_BYTES
+        var vertexUpload = overlayVertexUploadBuffer
+        if (vertexUpload == null || vertexUpload.capacity() < vertexBytes) {
+            vertexUpload = ByteBuffer.allocateDirect(vertexBytes).order(ByteOrder.nativeOrder())
+            overlayVertexUploadBuffer = vertexUpload
+        }
+        vertexUpload.clear()
+        vertexUpload.asFloatBuffer().put(
+            overlayBuilder.vertices,
+            0,
+            vertexCount * RibbonBuilder.FLOATS_PER_VERTEX
+        )
+        vertexUpload.position(0)
+        vertexUpload.limit(vertexBytes)
+        overlayVertexBuffer?.setBufferAt(engine, 0, vertexUpload, 0, vertexBytes)
+
+        val indexBytes = indexCount * 4
+        var indexUpload = overlayIndexUploadBuffer
+        if (indexUpload == null || indexUpload.capacity() < indexBytes) {
+            indexUpload = ByteBuffer.allocateDirect(indexBytes).order(ByteOrder.nativeOrder())
+            overlayIndexUploadBuffer = indexUpload
+        }
+        indexUpload.clear()
+        indexUpload.asIntBuffer().put(overlayBuilder.indices, 0, indexCount)
+        indexUpload.position(0)
+        indexUpload.limit(indexBytes)
+        overlayIndexBuffer?.setBuffer(engine, indexUpload, 0, indexBytes)
+
+        val currentVertexBuffer = overlayVertexBuffer ?: error("Overlay vertex buffer was null")
+        val currentIndexBuffer = overlayIndexBuffer ?: error("Overlay index buffer was null")
+        val renderableManager = engine.renderableManager
+        if (overlayEntity != 0 && renderableManager.hasComponent(overlayEntity)) {
+            val instance = renderableManager.getInstance(overlayEntity)
+            renderableManager.setGeometryAt(
+                instance,
+                0,
+                RenderableManager.PrimitiveType.TRIANGLES,
+                currentVertexBuffer,
+                currentIndexBuffer,
+                0,
+                indexCount
+            )
+            renderableManager.setPriority(instance, 7)
+            renderableManager.setBlendOrderAt(instance, 0, 32767)
+            renderableManager.setGlobalBlendOrderEnabledAt(instance, 0, true)
+            renderableManager.setCulling(instance, false)
+            renderableManager.setFogEnabled(instance, false)
+            renderableManager.setCastShadows(instance, false)
+            renderableManager.setReceiveShadows(instance, false)
+        }
+        if (!overlayInScene && overlayEntity != 0) {
+            filamentScene.addEntity(overlayEntity)
+            overlayInScene = true
+        }
+    }
+
+    private fun disableNativeOverlay() {
+        nativeOverlayFailed = true
+        nativeOverlayActive = false
+        lastOverlayIndexCount = -1
+        if (overlayInScene && overlayEntity != 0) {
+            runCatching { filamentScene.removeEntity(overlayEntity) }
+            overlayInScene = false
+        }
+    }
+
+    private fun destroyNativeOverlay() {
+        if (overlayInScene && overlayEntity != 0) {
+            runCatching { filamentScene.removeEntity(overlayEntity) }
+            overlayInScene = false
+        }
+        if (overlayEntity != 0) {
+            runCatching { engine.renderableManager.destroy(overlayEntity) }
+            runCatching { engine.destroyEntity(overlayEntity) }
+            runCatching { EntityManager.get().destroy(overlayEntity) }
+            overlayEntity = 0
+        }
+        overlayVertexBuffer?.let { buffer ->
+            runCatching { engine.destroyVertexBuffer(buffer) }
+        }
+        overlayVertexBuffer = null
+        overlayIndexBuffer?.let { buffer ->
+            runCatching { engine.destroyIndexBuffer(buffer) }
+        }
+        overlayIndexBuffer = null
+        overlayMaterialInstance?.let { instance ->
+            runCatching { engine.destroyMaterialInstance(instance) }
+        }
+        overlayMaterialInstance = null
+        nativeOverlayActive = false
+        overlayVertexCapacity = 0
+        overlayIndexCapacity = 0
+        lastOverlayIndexCount = -1
     }
 
     fun syncLightsAndEnvironmentIfNeeded(scene: StudioScene, shadingMode: ShadingMode, shadowMapSize: Int) {
@@ -1685,6 +2173,7 @@ private class FilamentSession private constructor(
             currentColorGrading?.let { engine.destroyColorGrading(it) }
             currentColorGrading = null
 
+            destroyNativeOverlay()
             resourceLoader.destroy()
             assetLoader.destroy()
             materialProvider.destroyMaterials()
@@ -2094,143 +2583,6 @@ private fun DrawScope.drawMeshEdgesOverlay(
             if (p2 != null && p0 != null) drawLine(edgeColor, p2, p0, strokeWidth = strokeW)
         }
     }
-}
-
-private val AABB_EDGE_INDICES = intArrayOf(
-    0, 1, 1, 2, 2, 3, 3, 0,
-    4, 5, 5, 6, 6, 7, 7, 4,
-    0, 4, 1, 5, 2, 6, 3, 7
-)
-
-private class SelectedOutlineCache(
-    val vertices: FloatArray,
-    val indices: IntArray,
-    val localAabbCorners: FloatArray,
-    val edgeV0: IntArray,
-    val edgeV1: IntArray,
-    val edgeTri0: IntArray,
-    val edgeTri1: IntArray,
-    val triNormals: FloatArray,
-    val triCenters: FloatArray,
-    val triFrontFacing: BooleanArray
-) {
-    val edgeCount: Int get() = edgeV0.size
-    val triCount: Int get() = triFrontFacing.size
-}
-
-private fun buildSelectedOutlineCache(mesh: MeshData): SelectedOutlineCache {
-    val aabb = mesh.computeAABB()
-    val mn = aabb.min
-    val mx = aabb.max
-    val corners = floatArrayOf(
-        mn.x, mn.y, mn.z,
-        mx.x, mn.y, mn.z,
-        mx.x, mx.y, mn.z,
-        mn.x, mx.y, mn.z,
-        mn.x, mn.y, mx.z,
-        mx.x, mn.y, mx.z,
-        mx.x, mx.y, mx.z,
-        mn.x, mx.y, mx.z
-    )
-
-    val vCount = mesh.vertexCount
-    val triCount = mesh.triangleCount
-    if (vCount <= 0 || triCount <= 0 || triCount > 6000) {
-        return SelectedOutlineCache(
-            vertices = mesh.vertices,
-            indices = mesh.indices,
-            localAabbCorners = corners,
-            edgeV0 = IntArray(0),
-            edgeV1 = IntArray(0),
-            edgeTri0 = IntArray(0),
-            edgeTri1 = IntArray(0),
-            triNormals = FloatArray(0),
-            triCenters = FloatArray(0),
-            triFrontFacing = BooleanArray(0)
-        )
-    }
-
-    val verts = mesh.vertices
-    val indices = mesh.indices
-    val triNormals = FloatArray(triCount * 3)
-    val triCenters = FloatArray(triCount * 3)
-
-
-    val edgeMap = HashMap<Long, Int>(triCount * 2)
-    val eV0 = ArrayList<Int>(triCount * 2)
-    val eV1 = ArrayList<Int>(triCount * 2)
-    val eT0 = ArrayList<Int>(triCount * 2)
-    val eT1 = ArrayList<Int>(triCount * 2)
-
-    fun addEdge(a: Int, b: Int, triIdx: Int) {
-        val lo = min(a, b)
-        val hi = max(a, b)
-        val key = (lo.toLong() shl 32) or (hi.toLong() and 0xFFFFFFFFL)
-        val existingIdx = edgeMap[key]
-        if (existingIdx == null) {
-            edgeMap[key] = eV0.size
-            eV0.add(lo)
-            eV1.add(hi)
-            eT0.add(triIdx)
-            eT1.add(-1)
-        } else if (eT1[existingIdx] < 0) {
-            eT1[existingIdx] = triIdx
-        }
-    }
-
-    var validTris = 0
-    var idxPos = 0
-    while (idxPos + 2 < indices.size && validTris < triCount) {
-        val i0 = indices[idxPos]
-        val i1 = indices[idxPos + 1]
-        val i2 = indices[idxPos + 2]
-        idxPos += 3
-        if (i0 !in 0 until vCount || i1 !in 0 until vCount || i2 !in 0 until vCount) continue
-
-        val b0 = i0 * 3
-        val b1 = i1 * 3
-        val b2 = i2 * 3
-        val x0 = verts[b0]; val y0 = verts[b0 + 1]; val z0 = verts[b0 + 2]
-        val x1 = verts[b1]; val y1 = verts[b1 + 1]; val z1 = verts[b1 + 2]
-        val x2 = verts[b2]; val y2 = verts[b2 + 1]; val z2 = verts[b2 + 2]
-
-        val e1x = x1 - x0; val e1y = y1 - y0; val e1z = z1 - z0
-        val e2x = x2 - x0; val e2y = y2 - y0; val e2z = z2 - z0
-
-        val tb = validTris * 3
-        triNormals[tb] = e1y * e2z - e1z * e2y
-        triNormals[tb + 1] = e1z * e2x - e1x * e2z
-        triNormals[tb + 2] = e1x * e2y - e1y * e2x
-
-        triCenters[tb] = (x0 + x1 + x2) * (1f / 3f)
-        triCenters[tb + 1] = (y0 + y1 + y2) * (1f / 3f)
-        triCenters[tb + 2] = (z0 + z1 + z2) * (1f / 3f)
-
-        addEdge(i0, i1, validTris)
-        addEdge(i1, i2, validTris)
-        addEdge(i2, i0, validTris)
-        validTris++
-    }
-
-    return SelectedOutlineCache(
-        vertices = mesh.vertices,
-        indices = mesh.indices,
-        localAabbCorners = corners,
-        edgeV0 = eV0.toIntArray(),
-        edgeV1 = eV1.toIntArray(),
-        edgeTri0 = eT0.toIntArray(),
-        edgeTri1 = eT1.toIntArray(),
-        triNormals = triNormals,
-        triCenters = triCenters,
-        triFrontFacing = BooleanArray(validTris)
-    )
-}
-
-private fun worldUpper3x3Determinant(world: Mat4): Float {
-    val m = world.m
-    return m[0] * (m[5] * m[10] - m[9] * m[6]) -
-        m[4] * (m[1] * m[10] - m[9] * m[2]) +
-        m[8] * (m[1] * m[6] - m[5] * m[2])
 }
 
 private fun DrawScope.drawProjectedLocalSegment(
