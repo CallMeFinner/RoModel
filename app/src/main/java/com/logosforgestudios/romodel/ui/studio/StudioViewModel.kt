@@ -174,6 +174,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var gizmoDragUndoCaptured = false
     private var gizmoDragStartTransform: Transform? = null
     private var gizmoAccumDelta: Float = 0f
+    private var gizmoDragScene: StudioScene? = null
+    private var gizmoDragBaseScene: StudioScene? = null
+    private var gizmoDragNodeId: String? = null
+    private var gizmoUndoPushed = false
     private var sculptStrokeUndoCaptured = false
     private var lastSculptLocalHit: Vec3? = null
     private var lastScalpLocalHit: Vec3? = null
@@ -485,6 +489,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         loadJob?.cancel()
         stopPlayback()
         gizmoDragUndoCaptured = false
+        gizmoDragScene = null
+        gizmoDragBaseScene = null
+        gizmoDragNodeId = null
+        gizmoUndoPushed = false
+        gizmoDragStartTransform = null
+        gizmoAccumDelta = 0f
         sculptStrokeUndoCaptured = false
         lastSculptLocalHit = null
         lastScalpLocalHit = null
@@ -1189,13 +1199,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (!delta.isFinite() || abs(delta) < 1e-6f) return null
         val state = _uiState.value
         val selectedId = state.selectedNodeId ?: return null
-        val target = state.scene.findNode(selectedId) ?: return null
+        val baseScene = gizmoDragScene ?: state.scene
+        val target = baseScene.findNode(selectedId) ?: return null
         if (target.locked || state.gizmoTool == GizmoTool.SELECT) return null
 
         val shouldPushUndo = !gizmoDragUndoCaptured
         if (shouldPushUndo) {
             gizmoDragStartTransform = target.transform.deepCopy()
             gizmoAccumDelta = 0f
+            gizmoDragBaseScene = state.scene
+            gizmoDragNodeId = selectedId
+            gizmoUndoPushed = false
         }
         gizmoDragUndoCaptured = true
 
@@ -1239,22 +1253,64 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             GizmoTool.SELECT -> current
         }
 
-        return mutateScene(undoLabel = if (shouldPushUndo) "${state.gizmoTool.name} ${target.name}" else null) { scene ->
-            val updatedNodes = scene.nodes.map { node ->
-                if (node.id == selectedId) node.copy(transform = nextTransform) else node
-            }
-            var updatedScene = scene.copy(nodes = updatedNodes)
-            if (state.autoKey) {
-                updatedScene = recordAutoKeyframe(updatedScene, selectedId, state.currentFrame)
-            }
-            updatedScene
+        if (nextTransform == current && !state.autoKey) return null
+        if (!gizmoUndoPushed) {
+            gizmoUndoPushed = true
+            undoManager.pushSnapshot(
+                "${state.gizmoTool.name} ${target.name}",
+                gizmoDragBaseScene ?: state.scene
+            )
         }
+        val updatedNodes = baseScene.nodes.map { node ->
+            if (node.id == selectedId) node.copy(transform = nextTransform) else node
+        }
+        var updatedScene = baseScene.copy(nodes = updatedNodes)
+        if (state.autoKey) {
+            updatedScene = recordAutoKeyframe(updatedScene, selectedId, state.currentFrame)
+        }
+        gizmoDragScene = updatedScene
+        return updatedScene
     }
 
-    fun commitGizmoDrag() {
+    fun commitGizmoDrag(): StudioScene? {
+        val dragScene = gizmoDragScene
+        val baseScene = gizmoDragBaseScene
+        val nodeId = gizmoDragNodeId
         gizmoDragUndoCaptured = false
         gizmoDragStartTransform = null
         gizmoAccumDelta = 0f
+        gizmoDragScene = null
+        gizmoDragBaseScene = null
+        gizmoDragNodeId = null
+        gizmoUndoPushed = false
+        if (dragScene == null) return null
+        val current = _uiState.value
+        val finalScene = if (current.scene === baseScene || nodeId == null) {
+            dragScene
+        } else {
+            val dragged = dragScene.findNode(nodeId)
+            if (dragged == null) {
+                current.scene
+            } else {
+                current.scene.copy(
+                    nodes = current.scene.nodes.map { node ->
+                        if (node.id == nodeId) node.copy(transform = dragged.transform) else node
+                    },
+                    clips = dragScene.clips,
+                    activeClipId = dragScene.activeClipId
+                )
+            }
+        }
+        _uiState.update { state ->
+            state.copy(
+                scene = finalScene,
+                canUndo = undoManager.canUndo,
+                canRedo = undoManager.canRedo,
+                isDirty = true,
+                sceneVersion = state.sceneVersion + 1
+            )
+        }
+        return finalScene
     }
 
 

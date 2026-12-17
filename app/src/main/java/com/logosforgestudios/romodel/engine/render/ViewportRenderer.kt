@@ -353,7 +353,22 @@ class ViewportRenderer(
     private var lastFpsTimestampNs = 0L
 
 
+    @Volatile
+    private var transientProjectId: String? = null
+
     fun updateScene(scene: StudioScene) {
+        transientProjectId = null
+        sceneRef.set(scene)
+    }
+
+    fun updateTransientScene(scene: StudioScene) {
+        transientProjectId = scene.metadata.id
+        sceneRef.set(scene)
+    }
+
+    fun updateSceneFromUi(scene: StudioScene) {
+        if (transientProjectId != null && transientProjectId == scene.metadata.id) return
+        transientProjectId = null
         sceneRef.set(scene)
     }
 

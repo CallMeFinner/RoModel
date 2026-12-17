@@ -139,8 +139,9 @@ private class RenderedOverlaySnapshotHolder {
         private set
     var version: Long = 0L
         private set
+    private val delayQueue = OverlayDelayQueue<RenderedOverlaySnapshot>()
 
-    fun update(next: RenderedOverlaySnapshot) {
+    fun update(next: RenderedOverlaySnapshot, delayFrames: Int = 1) {
         val prev = snapshot
         if (prev != null &&
             prev.scene === next.scene &&
@@ -156,9 +157,27 @@ private class RenderedOverlaySnapshotHolder {
             prev.scalpSelectedFaces === next.scalpSelectedFaces &&
             prev.scalpSelectionNodeId == next.scalpSelectionNodeId &&
             prev.scalpPaintMode == next.scalpPaintMode
-        ) return
-        snapshot = next
-        version++
+        ) {
+            val aged = delayQueue.submit(next, delayFrames)
+            if (aged != null && aged !== snapshot) {
+                snapshot = aged
+                version++
+            }
+            return
+        }
+        val published = delayQueue.submit(next, delayFrames)
+        if (published != null && published !== snapshot) {
+            snapshot = published
+            version++
+        }
+    }
+
+    fun flush() {
+        val last = delayQueue.flush() ?: return
+        if (last !== snapshot) {
+            snapshot = last
+            version++
+        }
     }
 }
 
@@ -263,7 +282,7 @@ fun FilamentViewportHost(
         var hasLastCamSnapshot = false
         var lastOverlayTickVersion = 0L
         var lastMotionMs = 0L
-        var appliedDynamicMinScale = 0.5f
+        var appliedMotionQuality = false
         var lastMotionScene: StudioScene? = null
 
         fun applyRenderScaleIfNeeded() {
@@ -437,11 +456,18 @@ fun FilamentViewportHost(
                     lastMotionMs = frameNowMs
                 }
                 lastMotionScene = activeScene
-                val desiredDynamicMinScale = if (frameNowMs - lastMotionMs < 250L) 0.35f else 0.5f
-                if (desiredDynamicMinScale != appliedDynamicMinScale) {
-                    appliedDynamicMinScale = desiredDynamicMinScale
+                val motionActive = MotionQualityPolicy.isMotionActive(frameNowMs, lastMotionMs)
+                if (motionActive != appliedMotionQuality) {
+                    appliedMotionQuality = motionActive
                     session.view.dynamicResolutionOptions = session.view.dynamicResolutionOptions.apply {
-                        minScale = desiredDynamicMinScale
+                        enabled = true
+                        quality = if (motionActive) View.QualityLevel.LOW else View.QualityLevel.MEDIUM
+                        minScale = MotionQualityPolicy.dynamicMinScale(motionActive)
+                        maxScale = MotionQualityPolicy.dynamicMaxScale(motionActive)
+                    }
+                    session.applyMotionQuality(motionActive, activeScene.postProcess, activeShadingMode)
+                    if (!motionActive) {
+                        overlaySnapshotHolder.flush()
                     }
                 }
 
@@ -488,12 +514,16 @@ fun FilamentViewportHost(
                         interactionMode = currentInteractionMode,
                         activeAxis = renderer.activeGizmoAxis,
                         eye = finalEye,
-                        viewProj = Mat4.perspective(
-                            safeFov * FILAMENT_DEG_TO_RAD,
-                            safeAspect.toFloat(),
-                            safeNear,
-                            safeFar
-                        ) * Mat4.lookAt(finalEye, safeTarget, Vec3.UP),
+                        viewProj = if (!cameraChanged && publishedSnapshot != null) {
+                            publishedSnapshot.viewProj
+                        } else {
+                            Mat4.perspective(
+                                safeFov * FILAMENT_DEG_TO_RAD,
+                                safeAspect.toFloat(),
+                                safeNear,
+                                safeFar
+                            ) * Mat4.lookAt(finalEye, safeTarget, Vec3.UP)
+                        },
                         outlineColorHex = activeSettings.outlineColorHex,
                         outlineThickness = activeSettings.outlineThickness,
                         scalpSelectedFaces = currentScalpSelectedFaces,
@@ -505,6 +535,9 @@ fun FilamentViewportHost(
 
                 session.syncLightsAndEnvironmentIfNeeded(activeScene, activeShadingMode, activeSettings.shadowMapSize)
                 session.syncPostProcessIfNeeded(activeScene.postProcess, activeShadingMode, activeSettings)
+                if (motionActive) {
+                    session.applyMotionQuality(true, activeScene.postProcess, activeShadingMode)
+                }
 
 
                 val sc = session.swapChain
@@ -512,7 +545,10 @@ fun FilamentViewportHost(
                     if (session.filamentRenderer.beginFrame(sc, frameTimeNanos)) {
                         session.filamentRenderer.render(session.view)
                         session.filamentRenderer.endFrame()
-                        overlaySnapshotHolder.update(pendingOverlaySnapshot)
+                        overlaySnapshotHolder.update(
+                            pendingOverlaySnapshot,
+                            MotionQualityPolicy.overlayDelayFrames(motionActive)
+                        )
 
                         if (!vulkanHealthMarked) {
                             vulkanHealthMarked = true
@@ -748,6 +784,8 @@ private class FilamentSession private constructor(
     private var lastMaterialSignature: Int = 0
     private var lastRebuildFinishedMs: Long = 0L
     private var lastRebuildDurationMs: Long = 0L
+    private var motionQualityApplied: Boolean = false
+    private var motionQualityPostProcess: PostProcessSettings? = null
     private var mergedCacheScene: StudioScene? = null
     private var mergedCachePresented: StudioScene? = null
     private var mergedCacheResult: StudioScene? = null
@@ -851,11 +889,27 @@ private class FilamentSession private constructor(
             rebuildSceneAsset(scene, showGrid, nowMs)
             return mergedPresentedScene(scene)
         }
+        val previousChecked = lastCheckedScene
+        if (currentAsset != null && pendingMaterial == null && pendingGeometry == null &&
+            showGrid == lastCheckedShowGrid &&
+            TransformOnlyChange.isTransformOnly(previousChecked, scene)
+        ) {
+            lastCheckedScene = scene
+            syncTransformsIfNeeded(scene)
+            if (previousChecked != null && TransformOnlyChange.lightTransformChanged(previousChecked, scene)) {
+                runCatching { updateLightTransformsInPlace(scene) }
+                    .onFailure { err -> Log.w(FILAMENT_TAG, "Failed updating light transforms: ${err.message}") }
+                lastLightScene = scene
+                lastLightTransformSignature = computeLightTransformSignature(scene)
+            }
+            presentedScene = scene
+            return scene
+        }
         lastCheckedScene = scene
         lastCheckedShowGrid = showGrid
-        val structSig = computeStructureSignature(scene, showGrid)
         val geometrySig = computeGeometrySignature(scene, showGrid)
         val materialSig = computeMaterialSignature(scene)
+        val structSig = geometrySig * 31 + materialSig
         if (structSig == lastStructureSignature && currentAsset != null) {
             pendingMaterialScene = null
             pendingGeometryScene = null
@@ -1073,6 +1127,22 @@ private class FilamentSession private constructor(
         } finally {
             tm.commitLocalTransformTransaction()
         }
+    }
+
+    fun applyMotionQuality(motionActive: Boolean, pp: PostProcessSettings, shadingMode: ShadingMode) {
+        if (destroyed) return
+        if (motionQualityApplied == motionActive && motionQualityPostProcess === pp && motionActive) return
+        if (!motionActive && !motionQualityApplied) return
+        motionQualityApplied = motionActive
+        motionQualityPostProcess = pp
+        runCatching {
+            view.ambientOcclusionOptions = view.ambientOcclusionOptions.apply {
+                enabled = if (motionActive) false else pp.ssaoEnabled
+            }
+            view.bloomOptions = view.bloomOptions.apply {
+                enabled = if (motionActive || shadingMode == ShadingMode.SOLID) false else pp.bloomEnabled
+            }
+        }.onFailure { err -> Log.w(FILAMENT_TAG, "Failed applying motion quality: ${err.message}") }
     }
 
     fun syncLightsAndEnvironmentIfNeeded(scene: StudioScene, shadingMode: ShadingMode, shadowMapSize: Int) {
@@ -2354,6 +2424,10 @@ private fun DrawScope.drawLightIconsOverlay(
     }
 }
 
+private val GIZMO_AXES = arrayOf(Vec3.UNIT_X, Vec3.UNIT_Y, Vec3.UNIT_Z)
+private val GIZMO_AXIS_COLORS = arrayOf(Color(0xFFF23D3D), Color(0xFF3DE057), Color(0xFF3D8AFA))
+private val GIZMO_HIGHLIGHT_COLOR = Color(0xFFFFEB3D)
+
 private fun DrawScope.drawTransformGizmoOverlay(
     scene: StudioScene,
     node: SceneNode,
@@ -2370,13 +2444,9 @@ private fun DrawScope.drawTransformGizmoOverlay(
     val scale = (eye.distanceTo(origin) * 0.16f).coerceIn(0.45f, 18.0f)
     val origin2d = projectWorldToCanvas(origin, vp, width, height) ?: return
 
-    val axes = arrayOf(Vec3.UNIT_X, Vec3.UNIT_Y, Vec3.UNIT_Z)
-    val colors = arrayOf(
-        Color(0xFFF23D3D),
-        Color(0xFF3DE057),
-        Color(0xFF3D8AFA)
-    )
-    val highlight = Color(0xFFFFEB3D)
+    val axes = GIZMO_AXES
+    val colors = GIZMO_AXIS_COLORS
+    val highlight = GIZMO_HIGHLIGHT_COLOR
 
     for (axis in 0..2) {
         val col = if (axis == activeAxis) highlight else colors[axis]

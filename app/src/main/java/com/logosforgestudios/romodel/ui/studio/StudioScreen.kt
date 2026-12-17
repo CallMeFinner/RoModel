@@ -407,9 +407,11 @@ fun StudioScreen(
                                 onFpsUpdate = { viewModel.setRenderFps(it) },
                                 onSelectNode = { viewModel.selectNode(it) },
                                 onGizmoDrag = { axis, delta, _ ->
-                                    viewModel.applyGizmoDelta(axis, delta)?.let { renderer.updateScene(it) }
+                                    viewModel.applyGizmoDelta(axis, delta)?.let { renderer.updateTransientScene(it) }
                                 },
-                                onGizmoDragEnd = { viewModel.commitGizmoDrag() },
+                                onGizmoDragEnd = {
+                                    viewModel.commitGizmoDrag()?.let { renderer.updateScene(it) }
+                                },
                                 onSculptStrokeBatch = { _, worldHits -> viewModel.applySculptBatch(worldHits)?.let { renderer.updateScene(it) } },
                                 onSculptStrokeEnd = { viewModel.commitSculptStroke() },
                                 scalpSelectedFaces = state.scalpSelectedFaces,

@@ -401,7 +401,7 @@ fun ViewportView(
     }
 
     SideEffect {
-        renderer.updateScene(scene)
+        renderer.updateSceneFromUi(scene)
         renderer.selectedNodeId = selectedNodeId
         renderer.interactionMode = interactionMode
         renderer.gizmoTool = gizmoTool
