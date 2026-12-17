@@ -325,8 +325,8 @@ fun FilamentViewportHost(
             rawSurfaceHeight = rawH
             appliedRenderScale = scale
             renderer.updateViewportSize(rawSurfaceWidth, rawSurfaceHeight)
-            val desiredW = max(1, (rawSurfaceWidth * scale).toInt())
-            val desiredH = max(1, (rawSurfaceHeight * scale).toInt())
+            val desiredW = max(1, kotlin.math.round(rawSurfaceWidth * scale).toInt())
+            val desiredH = max(1, kotlin.math.round(rawSurfaceHeight * scale).toInt())
             uiHelper.setDesiredSize(desiredW, desiredH)
             surfaceDirty = true
             return true
@@ -628,7 +628,7 @@ fun FilamentViewportHost(
                     eye = finalEye,
                     settings = activeSettings,
                     fovDeg = safeFov,
-                    viewportHeightPx = surfaceHeight.toFloat()
+                    viewportHeightPx = rawSurfaceHeight.toFloat()
                 )
                 if (nativeActiveNow != nativeOverlayActive) {
                     nativeOverlayActive = nativeActiveNow

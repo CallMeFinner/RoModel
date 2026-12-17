@@ -562,7 +562,7 @@ private fun VideoGraphicsPane(
 
         SettingsCard(
             title = "Render Resolution Scale",
-            subtitle = "Live viewport buffer: $scaledW × $scaledH px (Native: ${dm.widthPixels} × ${dm.heightPixels} px)"
+            subtitle = "Idle renders exactly at $scaledW × $scaledH px on a ${dm.widthPixels} × ${dm.heightPixels} display. During drag/orbit it may drop to 60-85% of the selected scale, then restores."
         ) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),

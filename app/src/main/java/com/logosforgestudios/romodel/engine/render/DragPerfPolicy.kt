@@ -5,10 +5,10 @@ import com.logosforgestudios.romodel.engine.scene.StudioScene
 
 object MotionQualityPolicy {
     const val MOTION_WINDOW_MS: Long = 250L
-    const val MOTION_DYNAMIC_MIN_SCALE: Float = 0.35f
-    const val MOTION_DYNAMIC_MAX_SCALE: Float = 0.5f
-    const val IDLE_DYNAMIC_MIN_SCALE: Float = 0.5f
-    const val IDLE_DYNAMIC_MAX_SCALE: Float = 0.85f
+    const val MOTION_DYNAMIC_MIN_SCALE: Float = 0.6f
+    const val MOTION_DYNAMIC_MAX_SCALE: Float = 0.85f
+    const val IDLE_DYNAMIC_MIN_SCALE: Float = 1.0f
+    const val IDLE_DYNAMIC_MAX_SCALE: Float = 1.0f
 
     fun isMotionActive(nowMs: Long, lastMotionMs: Long): Boolean =
         lastMotionMs > 0L && nowMs - lastMotionMs < MOTION_WINDOW_MS
@@ -18,6 +18,9 @@ object MotionQualityPolicy {
 
     fun dynamicMaxScale(motionActive: Boolean): Float =
         if (motionActive) MOTION_DYNAMIC_MAX_SCALE else IDLE_DYNAMIC_MAX_SCALE
+
+    fun absoluteScale(renderScale: Float, dynamicScale: Float): Float =
+        renderScale.coerceIn(0.5f, 1.0f) * dynamicScale
 
     fun overlayDelayFrames(motionActive: Boolean): Int =
         if (motionActive) 2 else 1
