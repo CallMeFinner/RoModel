@@ -48,6 +48,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.logosforgestudios.romodel.engine.io.CrashLogger
 import com.logosforgestudios.romodel.engine.io.ProjectStorage
+import com.logosforgestudios.romodel.engine.render.DisplayModeOption
+import com.logosforgestudios.romodel.engine.render.FrameRatePolicy
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.ui.hub.ProjectHubScreen
 import com.logosforgestudios.romodel.ui.settings.SettingsScreen
@@ -65,6 +67,8 @@ private sealed interface AppDestination {
 
 class MainActivity : ComponentActivity() {
 
+    private var currentTargetFps: Int = FrameRatePolicy.UNLIMITED_TARGET_FPS
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -74,10 +78,13 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         configureImmersiveFullscreen()
-        unlockMaxDisplayRefreshRate()
+        currentTargetFps = ProjectStorage.loadSettings(this).targetFps
+        applyDisplayRefreshRate(currentTargetFps)
 
         setContent {
-            RoModelRoot()
+            RoModelRoot(onTargetFpsChanged = { targetFps ->
+                applyDisplayRefreshRate(targetFps)
+            })
         }
     }
 
@@ -85,7 +92,13 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             configureImmersiveFullscreen()
+            applyDisplayRefreshRate(currentTargetFps)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyDisplayRefreshRate(currentTargetFps)
     }
 
     private fun configureImmersiveFullscreen() {
@@ -97,7 +110,8 @@ class MainActivity : ComponentActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun unlockMaxDisplayRefreshRate() {
+    private fun applyDisplayRefreshRate(targetFps: Int) {
+        currentTargetFps = targetFps
         runCatching {
             val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 display
@@ -105,23 +119,41 @@ class MainActivity : ComponentActivity() {
                 windowManager.defaultDisplay
             } ?: return
             val currentMode = activeDisplay.mode
-            val bestMode = activeDisplay.supportedModes
-                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
-                .maxByOrNull { it.refreshRate }
-            val lp = window.attributes
-            if (bestMode != null) {
-                lp.preferredDisplayModeId = bestMode.modeId
-                lp.preferredRefreshRate = bestMode.refreshRate
-            } else {
-                lp.preferredRefreshRate = 120f
+            val modes = activeDisplay.supportedModes.map { mode ->
+                DisplayModeOption(
+                    modeId = mode.modeId,
+                    physicalWidth = mode.physicalWidth,
+                    physicalHeight = mode.physicalHeight,
+                    refreshRate = mode.refreshRate
+                )
             }
-            window.attributes = lp
+            val selectedMode = FrameRatePolicy.selectMode(
+                targetFps = targetFps,
+                modes = modes,
+                currentWidth = currentMode.physicalWidth,
+                currentHeight = currentMode.physicalHeight
+            )
+            val desiredRate = FrameRatePolicy.desiredSurfaceFrameRate(
+                targetFps = targetFps,
+                modes = modes,
+                currentWidth = currentMode.physicalWidth,
+                currentHeight = currentMode.physicalHeight
+            )
+            val lp = window.attributes
+            val desiredModeId = selectedMode?.modeId ?: 0
+            if (lp.preferredDisplayModeId != desiredModeId ||
+                lp.preferredRefreshRate != desiredRate
+            ) {
+                lp.preferredDisplayModeId = desiredModeId
+                lp.preferredRefreshRate = desiredRate
+                window.attributes = lp
+            }
         }
     }
 }
 
 @Composable
-private fun RoModelRoot() {
+private fun RoModelRoot(onTargetFpsChanged: (Int) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
@@ -142,6 +174,10 @@ private fun RoModelRoot() {
 
     LaunchedEffect(Unit) {
         studioViewModel.applySettings(settings)
+    }
+
+    LaunchedEffect(settings.targetFps) {
+        onTargetFpsChanged(settings.targetFps)
     }
 
     LaunchedEffect(activeProjectId) {

@@ -1985,7 +1985,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setRenderFps(fps: Int) {
         val clamped = fps.coerceIn(0, 240)
-        if (abs(_uiState.value.renderFps - clamped) >= 2) {
+        if (_uiState.value.renderFps != clamped) {
             _uiState.update { it.copy(renderFps = clamped) }
         }
     }

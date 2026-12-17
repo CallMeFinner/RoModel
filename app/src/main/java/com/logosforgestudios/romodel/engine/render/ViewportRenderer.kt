@@ -1615,7 +1615,7 @@ class ViewportRenderer(
         }
         val elapsedNs = now - lastFpsTimestampNs
         if (elapsedNs >= FPS_REPORT_INTERVAL_NS) {
-            val fps = ((frameCount * 1_000_000_000L) / elapsedNs).toInt().coerceAtLeast(1)
+            val fps = FrameRatePolicy.measuredFps(frameCount, elapsedNs).coerceAtLeast(1)
             onFpsUpdate?.invoke(fps)
             frameCount = 0
             lastFpsTimestampNs = now

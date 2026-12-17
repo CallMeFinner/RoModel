@@ -2,6 +2,7 @@ package com.logosforgestudios.romodel.engine.render
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
@@ -242,7 +243,10 @@ fun FilamentViewportHost(
         var appliedRenderScale = -1f
         var frameCount = 0
         var lastFpsTimestampNs = System.nanoTime()
-        var lastRenderedFrameNs = 0L
+        val framePacer = FramePacer()
+        var activeSurface: Surface? = null
+        var appliedSurfaceFrameRate = Float.NaN
+        var appliedSurfaceTargetFps = Int.MIN_VALUE
         var isRunning = true
         var vulkanHealthMarked = false
 
@@ -279,8 +283,50 @@ fun FilamentViewportHost(
         }
         surfaceView.addOnLayoutChangeListener(layoutListener)
 
+        fun applySurfaceFrameRate(surface: Surface, targetFps: Int) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            if (appliedSurfaceTargetFps == targetFps && !appliedSurfaceFrameRate.isNaN()) return
+            appliedSurfaceTargetFps = targetFps
+            val display = surfaceView.display
+            val modes = display?.supportedModes?.map { mode ->
+                DisplayModeOption(
+                    modeId = mode.modeId,
+                    physicalWidth = mode.physicalWidth,
+                    physicalHeight = mode.physicalHeight,
+                    refreshRate = mode.refreshRate
+                )
+            } ?: emptyList()
+            val currentMode = display?.mode
+            val desiredRate = FrameRatePolicy.desiredSurfaceFrameRate(
+                targetFps = targetFps,
+                modes = modes,
+                currentWidth = currentMode?.physicalWidth ?: 0,
+                currentHeight = currentMode?.physicalHeight ?: 0
+            )
+            if (appliedSurfaceFrameRate == desiredRate) return
+            appliedSurfaceFrameRate = desiredRate
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    surface.setFrameRate(
+                        desiredRate,
+                        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                        Surface.CHANGE_FRAME_RATE_ALWAYS
+                    )
+                } else {
+                    surface.setFrameRate(
+                        desiredRate,
+                        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+                    )
+                }
+            }
+        }
+
         uiHelper.renderCallback = object : UiHelper.RendererCallback {
             override fun onNativeWindowChanged(surface: Surface) {
+                activeSurface = surface
+                appliedSurfaceFrameRate = Float.NaN
+                appliedSurfaceTargetFps = Int.MIN_VALUE
+                applySurfaceFrameRate(surface, currentSettings.targetFps)
                 runCatching {
                     session.swapChain?.let { old -> session.engine.destroySwapChain(old) }
                     session.swapChain = session.engine.createSwapChain(surface)
@@ -293,6 +339,16 @@ fun FilamentViewportHost(
             }
 
             override fun onDetachedFromSurface() {
+                activeSurface?.let { surface ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        runCatching {
+                            surface.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                        }
+                    }
+                }
+                activeSurface = null
+                appliedSurfaceFrameRate = Float.NaN
+                appliedSurfaceTargetFps = Int.MIN_VALUE
                 runCatching {
                     displayHelper.detach()
                     session.swapChain?.let { old ->
@@ -328,13 +384,12 @@ fun FilamentViewportHost(
 
                 val activeSettings = currentSettings
                 val targetFps = activeSettings.targetFps
-                if (targetFps > 0) {
-                    val minFrameIntervalNs = 1_000_000_000L / targetFps
-                    if (lastRenderedFrameNs != 0L && (frameTimeNanos - lastRenderedFrameNs) < minFrameIntervalNs) {
-                        return
-                    }
+                activeSurface?.let { surface ->
+                    applySurfaceFrameRate(surface, targetFps)
                 }
-                lastRenderedFrameNs = frameTimeNanos
+                if (!framePacer.shouldRender(targetFps, frameTimeNanos)) {
+                    return
+                }
 
                 currentOnBeforeRenderFrame()
                 applyRenderScaleIfNeeded()
@@ -458,8 +513,7 @@ fun FilamentViewportHost(
                         frameCount++
                         val elapsedNs = frameTimeNanos - lastFpsTimestampNs
                         if (elapsedNs >= FILAMENT_FPS_INTERVAL_NS) {
-                            val fps = ((frameCount * 1_000_000_000L) / elapsedNs)
-                                .toInt()
+                            val fps = FrameRatePolicy.measuredFps(frameCount, elapsedNs)
                                 .coerceAtLeast(1)
                             currentOnFpsUpdate(fps)
                             frameCount = 0
@@ -483,7 +537,7 @@ fun FilamentViewportHost(
                         isRunning = true
                         frameCount = 0
                         lastFpsTimestampNs = System.nanoTime()
-                        lastRenderedFrameNs = 0L
+                        framePacer.reset()
                         choreographer.postFrameCallback(frameCallback)
                     }
                 }
