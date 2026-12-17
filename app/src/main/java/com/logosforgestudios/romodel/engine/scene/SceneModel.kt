@@ -385,7 +385,8 @@ enum class ThemePreset {
     DYNAMIC_MATERIAL_YOU,
     STUDIO_DARK,
     AMOLED_DARK,
-    DESKTOP
+    DESKTOP,
+    PRO_STUDIO
 }
 
 data class Transform(

@@ -1,6 +1,7 @@
 package com.logosforgestudios.romodel.ui.hub
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
@@ -101,6 +103,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import com.logosforgestudios.romodel.R
+import com.logosforgestudios.romodel.ui.theme.isPcMotion
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -251,7 +254,8 @@ fun ProjectHubScreen(
                             ThemePreset.DYNAMIC_MATERIAL_YOU -> ThemePreset.STUDIO_DARK
                             ThemePreset.STUDIO_DARK -> ThemePreset.AMOLED_DARK
                             ThemePreset.AMOLED_DARK -> ThemePreset.DESKTOP
-                            ThemePreset.DESKTOP -> ThemePreset.DYNAMIC_MATERIAL_YOU
+                            ThemePreset.DESKTOP -> ThemePreset.PRO_STUDIO
+                            ThemePreset.PRO_STUDIO -> ThemePreset.DYNAMIC_MATERIAL_YOU
                         }
                         onSettingsChanged(settings.copy(themePreset = nextPreset))
                     },
@@ -726,6 +730,7 @@ private fun StudioBrandSidebar(
                     ThemePreset.STUDIO_DARK -> Icons.Rounded.DarkMode to "Studio Dark"
                     ThemePreset.AMOLED_DARK -> Icons.Rounded.Contrast to "AMOLED Dark"
                     ThemePreset.DESKTOP -> Icons.Rounded.Contrast to "Desktop"
+                    ThemePreset.PRO_STUDIO -> Icons.Rounded.DesktopWindows to "Pro Studio"
                 }
 
                 Surface(
@@ -866,8 +871,8 @@ private fun HubTopHeader(
             trailingIcon = {
                 AnimatedVisibility(
                     visible = searchQuery.isNotEmpty(),
-                    enter = fadeIn(),
-                    exit = fadeOut()
+                    enter = fadeIn(tween(if (isPcMotion()) 90 else 300)),
+                    exit = fadeOut(tween(if (isPcMotion()) 70 else 300))
                 ) {
                     IconButton(onClick = { onSearchQueryChange("") }) {
                         Icon(

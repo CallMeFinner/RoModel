@@ -20,6 +20,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.logosforgestudios.romodel.engine.scene.ThemePreset
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.HoverInteraction
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material.ripple.RippleAlpha
+import androidx.compose.material3.RippleConfiguration
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import kotlinx.coroutines.launch
 
 private val StudioBluePrimary = Color(0xFF528BFF)
 private val StudioBlueOnPrimary = Color(0xFF0A1930)
@@ -214,6 +232,53 @@ val RoModelShapes: Shapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
+val ProStudioColorScheme: ColorScheme = darkColorScheme(
+    primary = Color(0xFF6FA8DC),
+    onPrimary = Color(0xFF0E2438),
+    primaryContainer = Color(0xFF2F4A6B),
+    onPrimaryContainer = Color(0xFFD6E8FA),
+    secondary = Color(0xFFF2994A),
+    onSecondary = Color(0xFF381D00),
+    secondaryContainer = Color(0xFF59320E),
+    onSecondaryContainer = Color(0xFFFFE0C2),
+    tertiary = Color(0xFF7ED491),
+    onTertiary = Color(0xFF0A2E14),
+    tertiaryContainer = Color(0xFF1E4628),
+    onTertiaryContainer = Color(0xFFD3F2DC),
+    background = Color(0xFF232323),
+    onBackground = Color(0xFFEDEDED),
+    surface = Color(0xFF232323),
+    onSurface = Color(0xFFEDEDED),
+    surfaceVariant = Color(0xFF383838),
+    onSurfaceVariant = Color(0xFFB8B8B8),
+    surfaceTint = Color(0xFF6FA8DC),
+    inverseSurface = Color(0xFFEDEDED),
+    inverseOnSurface = Color(0xFF232323),
+    inversePrimary = Color(0xFF2F6DB3),
+    error = StudioError,
+    onError = StudioOnError,
+    errorContainer = StudioErrorContainer,
+    onErrorContainer = StudioOnErrorContainer,
+    outline = Color(0xFF6E6E6E),
+    outlineVariant = Color(0xFF3F3F3F),
+    scrim = Color(0xFF000000),
+    surfaceBright = Color(0xFF404040),
+    surfaceDim = Color(0xFF1C1C1C),
+    surfaceContainerLowest = Color(0xFF1A1A1A),
+    surfaceContainerLow = Color(0xFF262626),
+    surfaceContainer = Color(0xFF2D2D2D),
+    surfaceContainerHigh = Color(0xFF363636),
+    surfaceContainerHighest = Color(0xFF404040)
+)
+
+private val ProStudioShapes = Shapes(
+    extraSmall = RoundedCornerShape(2.dp),
+    small = RoundedCornerShape(3.dp),
+    medium = RoundedCornerShape(4.dp),
+    large = RoundedCornerShape(6.dp),
+    extraLarge = RoundedCornerShape(8.dp)
+)
+
 private val DesktopColorScheme: ColorScheme = StudioDarkColorScheme.copy(
     primary = Color(0xFF5B9BE6),
     onPrimary = Color(0xFF0B1B2E),
@@ -242,6 +307,77 @@ private val DesktopShapes = Shapes(
     extraLarge = RoundedCornerShape(6.dp)
 )
 
+
+val LocalThemePreset = compositionLocalOf { ThemePreset.STUDIO_DARK }
+
+@Composable
+fun isPcMotion(): Boolean = LocalThemePreset.current == ThemePreset.PRO_STUDIO
+
+private class PcIndicationNode(
+    private val interactionSource: InteractionSource
+) : Modifier.Node(), DrawModifierNode {
+    private val alpha = Animatable(0f)
+    private var pressed = false
+    private var hovered = false
+    private var focused = false
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> pressed = true
+                    is PressInteraction.Release -> pressed = false
+                    is PressInteraction.Cancel -> pressed = false
+                    is HoverInteraction.Enter -> hovered = true
+                    is HoverInteraction.Exit -> hovered = false
+                    is FocusInteraction.Focus -> focused = true
+                    is FocusInteraction.Unfocus -> focused = false
+                }
+                val target = when {
+                    pressed -> 0.16f
+                    focused -> 0.10f
+                    hovered -> 0.07f
+                    else -> 0f
+                }
+                launch {
+                    alpha.animateTo(target, animationSpec = tween(60))
+                }
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        if (alpha.value > 0f) {
+            drawRect(
+                color = Color.White.copy(alpha = alpha.value),
+                size = size
+            )
+        }
+    }
+}
+
+private object PcIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        PcIndicationNode(interactionSource)
+
+    override fun equals(other: Any?): Boolean = other === this
+
+    override fun hashCode(): Int = System.identityHashCode(this)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+private val PcRippleConfiguration = RippleConfiguration(
+    color = Color.White,
+    rippleAlpha = RippleAlpha(
+        draggedAlpha = 0.10f,
+        focusedAlpha = 0.08f,
+        hoveredAlpha = 0.05f,
+        pressedAlpha = 0.12f
+    )
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RoModelTheme(
     preset: ThemePreset = ThemePreset.STUDIO_DARK,
@@ -259,18 +395,36 @@ fun RoModelTheme(
         ThemePreset.STUDIO_DARK -> StudioDarkColorScheme
         ThemePreset.AMOLED_DARK -> AmoledDarkColorScheme
         ThemePreset.DESKTOP -> DesktopColorScheme
+        ThemePreset.PRO_STUDIO -> ProStudioColorScheme
     }
 
     MaterialTheme(
         colorScheme = colorScheme,
         typography = RoModelTypography,
-        shapes = if (preset == ThemePreset.DESKTOP) DesktopShapes else RoModelShapes
+        shapes = when (preset) {
+            ThemePreset.DESKTOP -> DesktopShapes
+            ThemePreset.PRO_STUDIO -> ProStudioShapes
+            else -> RoModelShapes
+        }
     ) {
-        // Desktop style packs the UI tighter, like a PC modelling tool.
         val density = LocalDensity.current
-        val scale = if (preset == ThemePreset.DESKTOP) 0.88f else 1f
+        val scale = when (preset) {
+            ThemePreset.PRO_STUDIO -> 0.85f
+            ThemePreset.DESKTOP -> 0.88f
+            else -> 1f
+        }
+        val defaultIndication = LocalIndication.current
+        val defaultRippleConfiguration = LocalRippleConfiguration.current
+        val pcStyle = preset == ThemePreset.PRO_STUDIO
         CompositionLocalProvider(
             LocalDensity provides Density(density.density * scale, density.fontScale),
+            LocalThemePreset provides preset,
+            LocalIndication provides if (pcStyle) PcIndication else defaultIndication,
+            LocalRippleConfiguration provides if (pcStyle) {
+                PcRippleConfiguration
+            } else {
+                defaultRippleConfiguration
+            },
             content = content
         )
     }
