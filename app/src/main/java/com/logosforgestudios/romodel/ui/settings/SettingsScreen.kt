@@ -1421,9 +1421,9 @@ private fun CrashLogsCard() {
     SettingsCard(
         title = "Crash Logs & Diagnostics",
         subtitle = if (crashLogs.isEmpty()) {
-            "No crashes recorded on this device."
+            "No crashes recorded. New logs append to ${CrashLogger.downloadsLogPathLabel()}."
         } else {
-            "${crashLogs.size} crash log(s) stored locally in app diagnostics."
+            "${crashLogs.size} crash log(s). Also appended to ${CrashLogger.downloadsLogPathLabel()}."
         }
     ) {
         Row(

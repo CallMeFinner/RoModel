@@ -1,7 +1,11 @@
 package com.logosforgestudios.romodel.engine.io
 
 import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
@@ -13,6 +17,7 @@ import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 
 object CrashLogger {
@@ -20,6 +25,11 @@ object CrashLogger {
     private const val TAG = "RoModelCrash"
     private const val MAX_BREADCRUMBS = 80
     private const val MAX_SAVED_LOGS = 20
+    const val DOWNLOADS_LOG_NAME = "RoModel-crash-log.txt"
+    private const val MAX_DOWNLOADS_LOG_BYTES = 512 * 1024L
+    private const val MAX_TRACE_BYTES = 64 * 1024
+    private const val EXIT_PREFS = "romodel_crash_logger"
+    private const val KEY_LAST_EXIT_TIMESTAMP = "last_exit_timestamp"
 
     private val breadcrumbs = ArrayDeque<String>(MAX_BREADCRUMBS)
     private val writeLock = Any()
@@ -51,6 +61,45 @@ object CrashLogger {
             }
         }
         log("CrashLogger installed")
+        runCatching { recordPreviousExit(ctx) }
+            .onFailure { Log.e(TAG, "Failed to record previous exit", it) }
+    }
+
+    fun downloadsLogPathLabel(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "Download/$DOWNLOADS_LOG_NAME"
+        } else {
+            "Android/data/<package>/files/Download/$DOWNLOADS_LOG_NAME"
+        }
+
+    private fun recordPreviousExit(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+        val info = am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull() ?: return
+        val prefs = context.getSharedPreferences(EXIT_PREFS, Context.MODE_PRIVATE)
+        if (info.timestamp <= prefs.getLong(KEY_LAST_EXIT_TIMESTAMP, 0L)) return
+        prefs.edit().putLong(KEY_LAST_EXIT_TIMESTAMP, info.timestamp).commit()
+        val trace = runCatching {
+            info.traceInputStream?.use { input ->
+                val bytes = ByteArray(MAX_TRACE_BYTES)
+                val read = input.read(bytes)
+                if (read > 0) String(bytes, 0, read, Charsets.UTF_8) else null
+            }
+        }.getOrNull()
+        val details = buildString {
+            appendLine("Previous process exit (ApplicationExitInfo)")
+            appendLine("Exit time   : ${CrashLogFormat.formatTimestamp(info.timestamp)}")
+            appendLine("Reason      : ${CrashLogFormat.exitReasonName(info.reason)} (${info.reason})")
+            appendLine("Status      : ${info.status}")
+            appendLine("Importance  : ${info.importance}")
+            appendLine("Description : ${info.description ?: "(none)"}")
+            appendLine("Process     : ${info.processName} pid=${info.pid}")
+            if (!trace.isNullOrBlank()) {
+                appendLine("--- Exit trace (may be truncated) ---")
+                appendLine(trace)
+            }
+        }
+        writeCrashFile(context, "PREVIOUS PROCESS EXIT", null, details)
     }
 
 
@@ -126,9 +175,64 @@ object CrashLogger {
             reportFile.writeText(report, Charsets.UTF_8)
             latestFile.writeText(report, Charsets.UTF_8)
             pruneOldLogs(dir)
+            runCatching { appendToDownloads(context, report) }
+                .onFailure { Log.e(TAG, "Failed to append Downloads crash log", it) }
         }
         Log.e(TAG, "Saved crash report to ${reportFile.absolutePath}")
         return reportFile
+    }
+
+    private fun appendToDownloads(context: Context, report: String) {
+        val entry = report + "\n"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            var uri: Uri? = null
+            var size = 0L
+            resolver.query(
+                collection,
+                arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.SIZE),
+                "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                arrayOf(DOWNLOADS_LOG_NAME),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    uri = Uri.withAppendedPath(collection, cursor.getLong(0).toString())
+                    size = if (cursor.isNull(1)) 0L else cursor.getLong(1)
+                }
+            }
+            if (uri == null) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, DOWNLOADS_LOG_NAME)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                uri = resolver.insert(collection, values)
+                if (uri != null) {
+                    resolver.openOutputStream(uri, "wt")?.use { it.write(entry.toByteArray(Charsets.UTF_8)) }
+                    val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    resolver.update(uri, done, null, null)
+                    return
+                }
+            } else {
+                val mode = if (size > MAX_DOWNLOADS_LOG_BYTES) "wt" else "wa"
+                val prefix = if (mode == "wt") "[log rotated: previous entries exceeded size cap]\n" else ""
+                resolver.openOutputStream(uri, mode)?.use {
+                    it.write((prefix + entry).toByteArray(Charsets.UTF_8))
+                }
+                return
+            }
+        }
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, Environment.DIRECTORY_DOWNLOADS)
+        if (!dir.exists()) dir.mkdirs()
+        val file = File(dir, DOWNLOADS_LOG_NAME)
+        if (file.exists() && file.length() > MAX_DOWNLOADS_LOG_BYTES) {
+            file.writeText("[log rotated: previous entries exceeded size cap]\n" + entry, Charsets.UTF_8)
+        } else {
+            file.appendText(entry, Charsets.UTF_8)
+        }
     }
 
     private fun buildReport(
@@ -138,7 +242,7 @@ object CrashLogger {
         extraDetails: String?
     ): String {
         val sb = StringBuilder(4096)
-        val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date())
+        val now = CrashLogFormat.formatTimestamp(System.currentTimeMillis())
         val pkgInfo = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
         val versionName = pkgInfo?.versionName ?: "unknown"
         val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -169,6 +273,19 @@ object CrashLogger {
         sb.appendLine("Android     : ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         sb.appendLine("ABIs        : ${Build.SUPPORTED_ABIS.joinToString(", ")}")
         sb.appendLine("Vulkan HW   : supported=$hasVulkan, v1.1+=$hasVulkan11")
+        val renderEngine = runCatching {
+            context.getSharedPreferences("romodel_studio_settings", Context.MODE_PRIVATE)
+                .getString("renderEngine", null)
+        }.getOrNull() ?: "unknown"
+        val vulkanPrefs = runCatching {
+            context.getSharedPreferences("romodel_vulkan_guard", Context.MODE_PRIVATE)
+        }.getOrNull()
+        sb.appendLine("RenderEngine: $renderEngine")
+        sb.appendLine(
+            "VulkanGuard : blacklisted=${vulkanPrefs?.getBoolean("vulkan_blacklisted", false)}," +
+                " initInProgress=${vulkanPrefs?.getBoolean("vulkan_init_in_progress", false)}," +
+                " strikes=${vulkanPrefs?.getInt("vulkan_consecutive_crashes", 0)}"
+        )
         if (memInfo.totalMem > 0) {
             val availMb = memInfo.availMem / (1024 * 1024)
             val totalMb = memInfo.totalMem / (1024 * 1024)
@@ -178,7 +295,7 @@ object CrashLogger {
 
         if (!extraDetails.isNullOrBlank()) {
             sb.appendLine("--- Details ---")
-            sb.appendLine(extraDetails)
+            sb.appendLine(CrashLogFormat.redact(extraDetails))
             sb.appendLine()
         }
 
@@ -186,7 +303,7 @@ object CrashLogger {
             sb.appendLine("--- Stack Trace ---")
             val sw = StringWriter()
             throwable.printStackTrace(PrintWriter(sw))
-            sb.appendLine(sw.toString())
+            sb.appendLine(CrashLogFormat.redact(sw.toString()))
         }
 
         sb.appendLine("--- Recent Breadcrumbs ---")
@@ -194,7 +311,7 @@ object CrashLogger {
         if (crumbs.isEmpty()) {
             sb.appendLine("(none)")
         } else {
-            crumbs.forEach { sb.appendLine(it) }
+            crumbs.forEach { sb.appendLine(CrashLogFormat.redact(it)) }
         }
         sb.appendLine("============================================================")
         return sb.toString()
@@ -207,5 +324,49 @@ object CrashLogger {
         if (logs.size > MAX_SAVED_LOGS) {
             logs.drop(MAX_SAVED_LOGS).forEach { runCatching { it.delete() } }
         }
+    }
+}
+
+object CrashLogFormat {
+
+    private val bearerPattern = Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/=-]+")
+    private val apiKeyPattern = Regex("sk-[A-Za-z0-9_-]{8,}")
+    private val secretParamPattern = Regex("(?i)(token|session|code|key|password|secret)=[^&\\s]+")
+
+    fun redact(text: String): String = text
+        .replace(bearerPattern, "Bearer [redacted]")
+        .replace(apiKeyPattern, "sk-[redacted]")
+        .replace(secretParamPattern) { "${it.groupValues[1]}=[redacted]" }
+
+    fun formatTimestamp(epochMillis: Long): String {
+        val manila = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Manila")
+        }
+        val utc = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val date = Date(epochMillis)
+        return "${manila.format(date)} / ${utc.format(date)}"
+    }
+
+    fun exitReasonName(reason: Int): String = when (reason) {
+        ApplicationExitInfo.REASON_UNKNOWN -> "UNKNOWN"
+        ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+        ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+        ApplicationExitInfo.REASON_CRASH -> "CRASH"
+        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+        ApplicationExitInfo.REASON_ANR -> "ANR"
+        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INITIALIZATION_FAILURE"
+        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
+        ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+        ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
+        ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
+        ApplicationExitInfo.REASON_OTHER -> "OTHER"
+        ApplicationExitInfo.REASON_FREEZER -> "FREEZER"
+        ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE -> "PACKAGE_STATE_CHANGE"
+        ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "PACKAGE_UPDATED"
+        else -> "REASON_$reason"
     }
 }

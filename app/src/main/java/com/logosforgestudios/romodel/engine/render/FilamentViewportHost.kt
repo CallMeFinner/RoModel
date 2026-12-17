@@ -388,7 +388,12 @@ fun FilamentViewportHost(
                 appliedSurfaceTargetFps = Int.MIN_VALUE
                 applySurfaceFrameRate(surface, currentSettings.targetFps)
                 runCatching {
-                    session.swapChain?.let { old -> session.engine.destroySwapChain(old) }
+                    val oldSwapChain = session.swapChain
+                    session.swapChain = null
+                    if (oldSwapChain != null) {
+                        session.engine.destroySwapChain(oldSwapChain)
+                        session.engine.flushAndWait()
+                    }
                     session.swapChain = session.engine.createSwapChain(surface)
                     surfaceView.display?.let { displayHelper.attach(session.filamentRenderer, it) }
                 }.onFailure { err ->
@@ -416,13 +421,12 @@ fun FilamentViewportHost(
                 hasPresentedFrame = false
                 appliedSurfaceFrameRate = Float.NaN
                 appliedSurfaceTargetFps = Int.MIN_VALUE
-                runCatching {
-                    displayHelper.detach()
-                    session.swapChain?.let { old ->
-                        session.engine.destroySwapChain(old)
-                        session.swapChain = null
-                        session.engine.flushAndWait()
-                    }
+                runCatching { displayHelper.detach() }
+                val detachedSwapChain = session.swapChain
+                session.swapChain = null
+                if (detachedSwapChain != null) {
+                    runCatching { session.engine.destroySwapChain(detachedSwapChain) }
+                    runCatching { session.engine.flushAndWait() }
                 }
             }
 
@@ -690,6 +694,9 @@ fun FilamentViewportHost(
                                 frameCount = 0
                                 lastFpsTimestampNs = frameTimeNanos
                             }
+                            if (frameCount == 0) {
+                                lastFpsTimestampNs = frameTimeNanos
+                            }
                             frameCount++
                             val elapsedNs = frameTimeNanos - lastFpsTimestampNs
                             if (elapsedNs >= FILAMENT_FPS_INTERVAL_NS) {
@@ -937,6 +944,7 @@ private class FilamentSession private constructor(
     private var lastRebuildFinishedMs: Long = 0L
     private var lastRebuildDurationMs: Long = 0L
     private var motionQualityApplied: Boolean = false
+    private var motionQualityKey: Int = Int.MIN_VALUE
     private var mergedCacheScene: StudioScene? = null
     private var mergedCachePresented: StudioScene? = null
     private var mergedCacheResult: StudioScene? = null
@@ -1329,7 +1337,13 @@ private class FilamentSession private constructor(
 
     fun applyMotionQuality(motionActive: Boolean, pp: PostProcessSettings, shadingMode: ShadingMode) {
         if (destroyed) return
-        if (!motionActive && !motionQualityApplied) return
+        val qualityKey = (if (motionActive) 1 else 0) * 31 + pp.hashCode() * 31 + shadingMode.ordinal
+        if (qualityKey == motionQualityKey) return
+        if (!motionActive && !motionQualityApplied && motionQualityKey != Int.MIN_VALUE) {
+            motionQualityKey = qualityKey
+            return
+        }
+        motionQualityKey = qualityKey
         motionQualityApplied = motionActive
         runCatching {
             view.ambientOcclusionOptions = view.ambientOcclusionOptions.apply {
@@ -2187,6 +2201,7 @@ private class FilamentSession private constructor(
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        var engineDestroyed = false
         runCatching {
             currentAsset?.let { asset ->
                 filamentScene.removeEntities(asset.entities)
@@ -2227,11 +2242,22 @@ private class FilamentSession private constructor(
             engine.destroyCameraComponent(cameraEntity)
             EntityManager.get().destroy(cameraEntity)
             engine.destroyRenderer(filamentRenderer)
-            swapChain?.let { engine.destroySwapChain(it) }
+            val finalSwapChain = swapChain
             swapChain = null
+            if (finalSwapChain != null) {
+                runCatching { engine.destroySwapChain(finalSwapChain) }
+            }
+            runCatching { engine.flushAndWait() }
             engine.destroy()
+            engineDestroyed = true
         }
-        if (isVulkan) {
+        if (!engineDestroyed) {
+            runCatching {
+                engine.destroy()
+                engineDestroyed = true
+            }
+        }
+        if (isVulkan && engineDestroyed) {
             VulkanSafetyGuard.markGracefulExit(appContext)
         }
     }

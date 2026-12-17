@@ -941,10 +941,10 @@ object ModelExchange {
         appendBufferView: (ByteArray, Int?) -> Int,
         appendAccessor: (Int, Int, Int, String, FloatArray?, FloatArray?) -> Int
     ) {
-        val halfExtent = 12f
-        val minorHalfW = 0.012f
-        val majorHalfW = 0.020f
-        val axisHalfW = 0.026f
+        val halfExtent = 8f
+        val minorHalfW = 0.008f
+        val majorHalfW = 0.013f
+        val axisHalfW = 0.014f
 
         class GridBatch(
             val name: String,
@@ -975,10 +975,10 @@ object ModelExchange {
 
         val minor = GridBatch("__ROMODEL_GRID_MINOR__", 0.048f, 0.054f, 0.065f)
         val major = GridBatch("__ROMODEL_GRID_MAJOR__", 0.095f, 0.106f, 0.128f)
-        val xAxis = GridBatch("__ROMODEL_GRID_X_AXIS__", 0.68f, 0.075f, 0.075f)
-        val zAxis = GridBatch("__ROMODEL_GRID_Z_AXIS__", 0.065f, 0.22f, 0.72f)
+        val xAxis = GridBatch("__ROMODEL_GRID_X_AXIS__", 0.45f, 0.10f, 0.10f)
+        val zAxis = GridBatch("__ROMODEL_GRID_Z_AXIS__", 0.10f, 0.20f, 0.48f)
 
-        for (i in -12..12) {
+        for (i in -8..8) {
             val coord = i.toFloat()
             val isMajor = (i % 5 == 0)
 
