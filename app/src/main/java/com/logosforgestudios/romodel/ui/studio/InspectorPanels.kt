@@ -155,6 +155,7 @@ import com.logosforgestudios.romodel.engine.scene.SculptBrush
 import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.ToneMappingMode
 import com.logosforgestudios.romodel.ui.theme.RoModelIcons
+import com.logosforgestudios.romodel.ui.theme.isPcMotion
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -1420,7 +1421,7 @@ private fun CollapsibleSection(
     }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(180),
+        animationSpec = tween(if (isPcMotion()) 90 else 180),
         label = "collapsibleChevron"
     )
 
@@ -1465,8 +1466,10 @@ private fun CollapsibleSection(
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                enter = expandVertically(tween(if (isPcMotion()) 100 else 180)) +
+                    fadeIn(tween(if (isPcMotion()) 80 else 150)),
+                exit = shrinkVertically(tween(if (isPcMotion()) 80 else 160)) +
+                    fadeOut(tween(if (isPcMotion()) 60 else 120))
             ) {
                 Column(
                     modifier = Modifier

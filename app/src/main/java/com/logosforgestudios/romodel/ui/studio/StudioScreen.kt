@@ -138,6 +138,7 @@ import com.logosforgestudios.romodel.engine.scene.ShadingMode
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
 import com.logosforgestudios.romodel.engine.vfx.VfxBlendMode
 import com.logosforgestudios.romodel.ui.theme.RoModelIcons
+import com.logosforgestudios.romodel.ui.theme.isPcMotion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
@@ -320,17 +321,25 @@ fun StudioScreen(
                 ) {
                     AnimatedVisibility(
                         visible = showHierarchy,
-                        enter = slideInHorizontally(
-                            initialOffsetX = { -it },
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        ) + fadeIn(tween(150)),
-                        exit = slideOutHorizontally(
-                            targetOffsetX = { -it },
-                            animationSpec = tween(180, easing = FastOutSlowInEasing)
-                        ) + fadeOut(tween(140))
+                        enter = if (isPcMotion()) {
+                            fadeIn(tween(90))
+                        } else {
+                            slideInHorizontally(
+                                initialOffsetX = { -it },
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            ) + fadeIn(tween(150))
+                        },
+                        exit = if (isPcMotion()) {
+                            fadeOut(tween(70))
+                        } else {
+                            slideOutHorizontally(
+                                targetOffsetX = { -it },
+                                animationSpec = tween(180, easing = FastOutSlowInEasing)
+                            ) + fadeOut(tween(140))
+                        }
                     ) {
                         Surface(
                             modifier = Modifier
@@ -438,8 +447,16 @@ fun StudioScreen(
 
                                     androidx.compose.animation.AnimatedVisibility(
                                         visible = !state.statusMessage.isNullOrBlank(),
-                                        enter = fadeIn(tween(160)) + slideInVertically { -it },
-                                        exit = fadeOut(tween(180)) + slideOutVertically { -it }
+                                        enter = if (isPcMotion()) {
+                                            fadeIn(tween(90))
+                                        } else {
+                                            fadeIn(tween(160)) + slideInVertically { -it }
+                                        },
+                                        exit = if (isPcMotion()) {
+                                            fadeOut(tween(70))
+                                        } else {
+                                            fadeOut(tween(180)) + slideOutVertically { -it }
+                                        }
                                     ) {
                                         StatusToastPill(message = state.statusMessage.orEmpty())
                                     }
@@ -487,8 +504,8 @@ fun StudioScreen(
                                 ) {
                                     androidx.compose.animation.AnimatedVisibility(
                                         visible = showJoystick,
-                                        enter = fadeIn(tween(150)),
-                                        exit = fadeOut(tween(150))
+                                        enter = fadeIn(tween(if (isPcMotion()) 90 else 150)),
+                                        exit = fadeOut(tween(if (isPcMotion()) 70 else 150))
                                     ) {
                                         RobloxJoystick(
                                             size = joystickSize,
@@ -577,17 +594,25 @@ fun StudioScreen(
 
                         androidx.compose.animation.AnimatedVisibility(
                             visible = state.timelineExpanded,
-                            enter = slideInVertically(
-                                initialOffsetY = { it },
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                )
-                            ) + fadeIn(tween(150)),
-                            exit = slideOutVertically(
-                                targetOffsetY = { it },
-                                animationSpec = tween(180, easing = FastOutSlowInEasing)
-                            ) + fadeOut(tween(140))
+                            enter = if (isPcMotion()) {
+                                fadeIn(tween(90))
+                            } else {
+                                slideInVertically(
+                                    initialOffsetY = { it },
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                ) + fadeIn(tween(150))
+                            },
+                            exit = if (isPcMotion()) {
+                                fadeOut(tween(70))
+                            } else {
+                                slideOutVertically(
+                                    targetOffsetY = { it },
+                                    animationSpec = tween(180, easing = FastOutSlowInEasing)
+                                ) + fadeOut(tween(140))
+                            }
                         ) {
                             Surface(
                                 modifier = Modifier
@@ -614,17 +639,25 @@ fun StudioScreen(
 
                     AnimatedVisibility(
                         visible = state.inspectorExpanded,
-                        enter = slideInHorizontally(
-                            initialOffsetX = { it },
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        ) + fadeIn(tween(150)),
-                        exit = slideOutHorizontally(
-                            targetOffsetX = { it },
-                            animationSpec = tween(180, easing = FastOutSlowInEasing)
-                        ) + fadeOut(tween(140))
+                        enter = if (isPcMotion()) {
+                            fadeIn(tween(90))
+                        } else {
+                            slideInHorizontally(
+                                initialOffsetX = { it },
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            ) + fadeIn(tween(150))
+                        },
+                        exit = if (isPcMotion()) {
+                            fadeOut(tween(70))
+                        } else {
+                            slideOutHorizontally(
+                                targetOffsetX = { it },
+                                animationSpec = tween(180, easing = FastOutSlowInEasing)
+                            ) + fadeOut(tween(140))
+                        }
                     ) {
                         Surface(
                             modifier = Modifier
@@ -1307,6 +1340,7 @@ private fun StudioTooltipIconButton(
             containerOverride != null -> containerOverride
             else -> MaterialTheme.colorScheme.surfaceContainerHigh
         },
+        animationSpec = tween(if (isPcMotion()) 70 else 300),
         label = "tipBtnBg"
     )
     val fg by animateColorAsState(
@@ -1316,6 +1350,7 @@ private fun StudioTooltipIconButton(
             tintOverride != null -> tintOverride
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
+        animationSpec = tween(if (isPcMotion()) 70 else 300),
         label = "tipBtnFg"
     )
     Surface(
@@ -1593,11 +1628,13 @@ private fun ShadingSegmentedIcons(
                 val isSelected = selected == spec.mode
                 val bg by animateColorAsState(
                     targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                    label = "shadingPillBg"
+                    animationSpec = tween(if (isPcMotion()) 70 else 300),
+        label = "shadingPillBg"
                 )
                 val fg by animateColorAsState(
                     targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                    label = "shadingPillFg"
+                    animationSpec = tween(if (isPcMotion()) 70 else 300),
+        label = "shadingPillFg"
                 )
                 Box(
                     contentAlignment = Alignment.Center,
@@ -1930,10 +1967,12 @@ private fun FloatingRailIconButton(
 
     val bg by animateColorAsState(
         targetValue = if (selected) activeBg else Color.Transparent,
+        animationSpec = tween(if (isPcMotion()) 70 else 300),
         label = "floatingRailBg"
     )
     val fg by animateColorAsState(
         targetValue = if (selected) activeFg else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(if (isPcMotion()) 70 else 300),
         label = "floatingRailFg"
     )
 

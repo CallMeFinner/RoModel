@@ -89,6 +89,7 @@ import com.logosforgestudios.romodel.engine.scene.ThemePreset
 import com.logosforgestudios.romodel.engine.scene.UnitSystem
 import com.logosforgestudios.romodel.nativebridge.NativeMeshEngine
 import com.logosforgestudios.romodel.ui.theme.RoModelIcons
+import com.logosforgestudios.romodel.ui.theme.isPcMotion
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
@@ -223,10 +224,12 @@ fun SettingsScreen(
 
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
 
+                val pcMotion = isPcMotion()
                 AnimatedContent(
                     targetState = selectedCategory,
                     transitionSpec = {
-                        fadeIn(animationSpec = tween(160)) togetherWith fadeOut(animationSpec = tween(120))
+                        fadeIn(animationSpec = tween(if (pcMotion) 90 else 160)) togetherWith
+                            fadeOut(animationSpec = tween(if (pcMotion) 70 else 120))
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -291,6 +294,7 @@ private fun SettingsCategoryRail(
                     } else {
                         Color.Transparent
                     },
+                    animationSpec = tween(if (isPcMotion()) 70 else 300),
                     label = "catRailBg"
                 )
                 val contentColor by animateColorAsState(
@@ -299,6 +303,7 @@ private fun SettingsCategoryRail(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                    animationSpec = tween(if (isPcMotion()) 70 else 300),
                     label = "catRailFg"
                 )
 
@@ -944,7 +949,8 @@ private fun AppearanceWorkspacePane(
             ThemePreset.DYNAMIC_MATERIAL_YOU to "Material You",
             ThemePreset.STUDIO_DARK to "Studio Dark",
             ThemePreset.AMOLED_DARK to "AMOLED Dark",
-            ThemePreset.DESKTOP to "Desktop"
+            ThemePreset.DESKTOP to "Desktop",
+            ThemePreset.PRO_STUDIO to "Pro Studio"
         )
     }
     val unitOptions = remember {
@@ -980,60 +986,73 @@ private fun AppearanceWorkspacePane(
             title = "Theme & Dynamic Color",
             subtitle = "Choose the visual palette across Project Hub, Studio workspace, and Settings."
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 val themeCards = listOf(
                     Triple(ThemePreset.DYNAMIC_MATERIAL_YOU, "Material You", "Wallpaper palette (Default)"),
                     Triple(ThemePreset.STUDIO_DARK, "Studio Dark", "Neutral slate workspace"),
                     Triple(ThemePreset.AMOLED_DARK, "AMOLED Black", "True black OLED contrast"),
-                    Triple(ThemePreset.DESKTOP, "Desktop", "Compact PC-style panels")
+                    Triple(ThemePreset.DESKTOP, "Desktop", "Compact PC-style panels"),
+                    Triple(ThemePreset.PRO_STUDIO, "Pro Studio", "PC-style grey, blue & orange")
                 )
                 val swatches = listOf(
                     listOf(Color(0xFF8AB4F8), Color(0xFF1F2430), Color(0xFFA8C7FA)),
                     listOf(Color(0xFF5C8DF6), Color(0xFF17191E), Color(0xFF90A4AE)),
                     listOf(Color(0xFF64B5F6), Color(0xFF000000), Color(0xFF121212)),
-                    listOf(Color(0xFF5B9BE6), Color(0xFF2B2B2B), Color(0xFF454545))
+                    listOf(Color(0xFF5B9BE6), Color(0xFF2B2B2B), Color(0xFF454545)),
+                    listOf(Color(0xFF6FA8DC), Color(0xFF232323), Color(0xFFF2994A))
                 )
-                themeCards.forEachIndexed { idx, (preset, label, desc) ->
-                    val selected = settings.themePreset == preset
-                    Surface(
-                        onClick = { onSettingsChanged(settings.copy(themePreset = preset)) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            if (selected) 2.dp else 1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.weight(1f)
+                themeCards.chunked(3).forEachIndexed { rowIndex, rowCards ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                swatches[idx].forEach { c ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .background(c)
+                        rowCards.forEachIndexed { columnIndex, (preset, label, desc) ->
+                            val idx = rowIndex * 3 + columnIndex
+                            val selected = settings.themePreset == preset
+                            Surface(
+                                onClick = { onSettingsChanged(settings.copy(themePreset = preset)) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    if (selected) 2.dp else 1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        swatches[idx].forEach { c ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2
                                     )
                                 }
                             }
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = desc,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2
-                            )
+                        }
+                        repeat(3 - rowCards.size) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

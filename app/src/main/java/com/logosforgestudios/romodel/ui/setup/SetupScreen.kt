@@ -8,6 +8,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -100,6 +101,7 @@ import com.logosforgestudios.romodel.engine.scene.ThemePreset
 import com.logosforgestudios.romodel.engine.scene.UnitSystem
 import com.logosforgestudios.romodel.nativebridge.NativeMeshEngine
 import com.logosforgestudios.romodel.ui.theme.RoModelTheme
+import com.logosforgestudios.romodel.ui.theme.isPcMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -262,9 +264,13 @@ fun SetupScreen(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     )
                 ) {
+                    val pcMotion = isPcMotion()
                     AnimatedContent(
                         targetState = currentStep,
                         transitionSpec = {
+                            if (pcMotion) {
+                                return@AnimatedContent fadeIn(tween(90)) togetherWith fadeOut(tween(70))
+                            }
                             val forward = targetState.index >= initialState.index
                             val slideSpring = spring<IntOffset>(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
@@ -488,15 +494,19 @@ private fun StepRailItem(
             isCompleted -> MaterialTheme.colorScheme.surfaceContainerHigh
             else -> Color.Transparent
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (isPcMotion()) tween(90) else spring(stiffness = Spring.StiffnessMediumLow),
         label = "step_rail_bg"
     )
     val scale by animateFloatAsState(
-        targetValue = if (isActive) 1.0f else 0.98f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (isPcMotion() || isActive) 1.0f else 0.98f,
+        animationSpec = if (isPcMotion()) {
+            tween(90)
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        },
         label = "step_rail_scale"
     )
 
@@ -885,7 +895,7 @@ private fun HardwareMetricCard(
             VerificationState.FAILED -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
             VerificationState.RUNNING -> MaterialTheme.colorScheme.outlineVariant
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (isPcMotion()) tween(90) else spring(stiffness = Spring.StiffnessMediumLow),
         label = "metric_border"
     )
 
@@ -961,7 +971,7 @@ private fun VerificationStatusChip(
             VerificationState.WARNING -> MaterialTheme.colorScheme.primaryContainer
             VerificationState.FAILED -> MaterialTheme.colorScheme.errorContainer
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = if (isPcMotion()) tween(90) else spring(stiffness = Spring.StiffnessMedium),
         label = "chip_bg"
     )
     val contentColor by animateColorAsState(
@@ -971,7 +981,7 @@ private fun VerificationStatusChip(
             VerificationState.WARNING -> MaterialTheme.colorScheme.onPrimaryContainer
             VerificationState.FAILED -> MaterialTheme.colorScheme.onErrorContainer
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = if (isPcMotion()) tween(90) else spring(stiffness = Spring.StiffnessMedium),
         label = "chip_fg"
     )
 
@@ -1097,35 +1107,49 @@ private fun StudioConfigurationPane(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel(icon = Icons.Rounded.Palette, title = "Theme Preset (Live Preview)")
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    SelectableOptionCard(
-                        modifier = Modifier.weight(1f),
-                        title = "Material You",
-                        subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            "Wallpaper dynamic colors"
-                        } else {
-                            "Adaptive Studio fallback"
-                        },
-                        selected = themePreset == ThemePreset.DYNAMIC_MATERIAL_YOU,
-                        onClick = { onThemePresetChange(ThemePreset.DYNAMIC_MATERIAL_YOU) }
-                    )
-                    SelectableOptionCard(
-                        modifier = Modifier.weight(1f),
-                        title = "Studio Dark",
-                        subtitle = "Obsidian, amber & cyan",
-                        selected = themePreset == ThemePreset.STUDIO_DARK,
-                        onClick = { onThemePresetChange(ThemePreset.STUDIO_DARK) }
-                    )
-                    SelectableOptionCard(
-                        modifier = Modifier.weight(1f),
-                        title = "AMOLED Black",
-                        subtitle = "Pure #000000 OLED",
-                        selected = themePreset == ThemePreset.AMOLED_DARK,
-                        onClick = { onThemePresetChange(ThemePreset.AMOLED_DARK) }
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SelectableOptionCard(
+                            modifier = Modifier.weight(1f),
+                            title = "Material You",
+                            subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                "Wallpaper dynamic colors"
+                            } else {
+                                "Adaptive Studio fallback"
+                            },
+                            selected = themePreset == ThemePreset.DYNAMIC_MATERIAL_YOU,
+                            onClick = { onThemePresetChange(ThemePreset.DYNAMIC_MATERIAL_YOU) }
+                        )
+                        SelectableOptionCard(
+                            modifier = Modifier.weight(1f),
+                            title = "Studio Dark",
+                            subtitle = "Obsidian, amber & cyan",
+                            selected = themePreset == ThemePreset.STUDIO_DARK,
+                            onClick = { onThemePresetChange(ThemePreset.STUDIO_DARK) }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SelectableOptionCard(
+                            modifier = Modifier.weight(1f),
+                            title = "AMOLED Black",
+                            subtitle = "Pure #000000 OLED",
+                            selected = themePreset == ThemePreset.AMOLED_DARK,
+                            onClick = { onThemePresetChange(ThemePreset.AMOLED_DARK) }
+                        )
+                        SelectableOptionCard(
+                            modifier = Modifier.weight(1f),
+                            title = "Pro Studio",
+                            subtitle = "PC-style grey, blue & orange",
+                            selected = themePreset == ThemePreset.PRO_STUDIO,
+                            onClick = { onThemePresetChange(ThemePreset.PRO_STUDIO) }
+                        )
+                    }
                 }
             }
 
@@ -1335,7 +1359,7 @@ private fun SelectableOptionCard(
         } else {
             MaterialTheme.colorScheme.surfaceContainer
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (isPcMotion()) tween(90) else spring(stiffness = Spring.StiffnessMediumLow),
         label = "option_card_bg"
     )
     val borderColor by animateColorAsState(
@@ -1344,15 +1368,19 @@ private fun SelectableOptionCard(
         } else {
             MaterialTheme.colorScheme.outlineVariant
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (isPcMotion()) tween(90) else spring(stiffness = Spring.StiffnessMediumLow),
         label = "option_card_border"
     )
     val scale by animateFloatAsState(
-        targetValue = if (selected) 1.0f else 0.985f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (isPcMotion() || selected) 1.0f else 0.985f,
+        animationSpec = if (isPcMotion()) {
+            tween(90)
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        },
         label = "option_card_scale"
     )
 
@@ -1427,6 +1455,7 @@ private fun themePresetLabel(preset: ThemePreset): String = when (preset) {
     ThemePreset.STUDIO_DARK -> "Studio Dark"
     ThemePreset.AMOLED_DARK -> "AMOLED Black"
     ThemePreset.DESKTOP -> "Desktop"
+    ThemePreset.PRO_STUDIO -> "Pro Studio"
 }
 
 private fun unitSuffix(unitSystem: UnitSystem): String = when (unitSystem) {

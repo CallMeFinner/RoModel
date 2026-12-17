@@ -51,6 +51,7 @@ import com.logosforgestudios.romodel.engine.io.ProjectStorage
 import com.logosforgestudios.romodel.engine.render.DisplayModeOption
 import com.logosforgestudios.romodel.engine.render.FrameRatePolicy
 import com.logosforgestudios.romodel.engine.scene.StudioSettings
+import com.logosforgestudios.romodel.engine.scene.ThemePreset
 import com.logosforgestudios.romodel.ui.hub.ProjectHubScreen
 import com.logosforgestudios.romodel.ui.settings.SettingsScreen
 import com.logosforgestudios.romodel.ui.setup.SetupScreen
@@ -227,10 +228,15 @@ private fun RoModelRoot(onTargetFpsChanged: (Int) -> Unit) {
                 AnimatedContent(
                     targetState = destination,
                     transitionSpec = {
-                        (fadeIn(animationSpec = tween(220)) +
-                            scaleIn(initialScale = 0.98f, animationSpec = tween(220))) togetherWith
-                            (fadeOut(animationSpec = tween(180)) +
-                                scaleOut(targetScale = 1.01f, animationSpec = tween(180)))
+                        if (settings.themePreset == ThemePreset.PRO_STUDIO) {
+                            fadeIn(animationSpec = tween(90)) togetherWith
+                                fadeOut(animationSpec = tween(70))
+                        } else {
+                            (fadeIn(animationSpec = tween(220)) +
+                                scaleIn(initialScale = 0.98f, animationSpec = tween(220))) togetherWith
+                                (fadeOut(animationSpec = tween(180)) +
+                                    scaleOut(targetScale = 1.01f, animationSpec = tween(180)))
+                        }
                     },
                     label = "RoModelRootNavigation"
                 ) { target ->
@@ -285,14 +291,22 @@ private fun RoModelRoot(onTargetFpsChanged: (Int) -> Unit) {
 
                 AnimatedVisibility(
                     visible = showSettings,
-                    enter = slideInHorizontally(
-                        initialOffsetX = { it },
-                        animationSpec = tween(220)
-                    ) + fadeIn(animationSpec = tween(180)),
-                    exit = slideOutHorizontally(
-                        targetOffsetX = { it },
-                        animationSpec = tween(200)
-                    ) + fadeOut(animationSpec = tween(150))
+                    enter = if (settings.themePreset == ThemePreset.PRO_STUDIO) {
+                        fadeIn(animationSpec = tween(90))
+                    } else {
+                        slideInHorizontally(
+                            initialOffsetX = { it },
+                            animationSpec = tween(220)
+                        ) + fadeIn(animationSpec = tween(180))
+                    },
+                    exit = if (settings.themePreset == ThemePreset.PRO_STUDIO) {
+                        fadeOut(animationSpec = tween(70))
+                    } else {
+                        slideOutHorizontally(
+                            targetOffsetX = { it },
+                            animationSpec = tween(200)
+                        ) + fadeOut(animationSpec = tween(150))
+                    }
                 ) {
                     SettingsScreen(
                         settings = settings,
