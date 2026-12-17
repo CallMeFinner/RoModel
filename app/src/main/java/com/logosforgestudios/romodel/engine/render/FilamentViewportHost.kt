@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -247,28 +249,61 @@ fun FilamentViewportHost(
     var initFailed by remember(settings.renderEngine) { mutableStateOf(false) }
     val arrowheadPath = remember { Path() }
 
-    val session = remember(context, settings.renderEngine) {
+    val sessionHolder = remember { FilamentSessionHolder() }
+    var session by remember { mutableStateOf<FilamentSession?>(null) }
+    var sessionBackend by remember { mutableStateOf<RenderEngine?>(null) }
+
+    val effectiveBackend = if (settings.renderEngine == RenderEngine.FILAMENT_AUTO) {
+        RenderEngine.FILAMENT_OPENGL
+    } else {
+        settings.renderEngine
+    }
+
+    LaunchedEffect(context, effectiveBackend) {
+        if (sessionBackend == effectiveBackend && session != null) return@LaunchedEffect
+        val oldSession = sessionHolder.session
+        sessionHolder.session = null
+        session = null
+        sessionBackend = null
+        if (oldSession != null) {
+            withFrameNanos { }
+            oldSession.destroy()
+        }
         FilamentBootstrap.ensureInitialized()
-        runCatching {
-            FilamentSession.create(context, settings.renderEngine)
+        val created = runCatching {
+            FilamentSession.create(context, effectiveBackend)
         }.onFailure { err ->
             Log.e(FILAMENT_TAG, "Filament Engine.create() failed", err)
             CrashLogger.recordError(context, "Filament Engine.create() failed", err)
         }.getOrNull()
+        sessionHolder.session = created
+        sessionBackend = effectiveBackend
+        session = created
+        if (created == null) initFailed = true
     }
 
-    if (session == null || initFailed) {
-        LaunchedEffect(Unit) {
-            currentOnFilamentUnavailable()
+    DisposableEffect(sessionHolder) {
+        onDispose {
+            sessionHolder.session?.destroy()
+            sessionHolder.session = null
         }
-        return
     }
 
-    val surfaceView = remember(context) {
+    LaunchedEffect(initFailed) {
+        if (initFailed) currentOnFilamentUnavailable()
+    }
+
+    val surfaceView = remember(context, sessionBackend) {
         SurfaceView(context)
     }
 
-    DisposableEffect(lifecycleOwner, surfaceView, session) {
+    val activeSession = session
+
+    DisposableEffect(lifecycleOwner, surfaceView, activeSession) {
+        val session = activeSession
+        if (session == null) {
+            return@DisposableEffect onDispose { }
+        }
         val choreographer = Choreographer.getInstance()
         val displayHelper = DisplayHelper(context)
         val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
@@ -381,6 +416,7 @@ fun FilamentViewportHost(
 
         uiHelper.renderCallback = object : UiHelper.RendererCallback {
             override fun onNativeWindowChanged(surface: Surface) {
+                if (session.isDestroyed) return
                 activeSurface = surface
                 surfaceDirty = true
                 hasPresentedFrame = false
@@ -409,6 +445,7 @@ fun FilamentViewportHost(
             }
 
             override fun onDetachedFromSurface() {
+                if (session.isDestroyed) return
                 activeSurface?.let { surface ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         runCatching {
@@ -431,6 +468,7 @@ fun FilamentViewportHost(
             }
 
             override fun onResized(width: Int, height: Int) {
+                if (session.isDestroyed) return
                 surfaceWidth = max(width, 1)
                 surfaceHeight = max(height, 1)
                 surfaceDirty = true
@@ -451,7 +489,7 @@ fun FilamentViewportHost(
 
         val frameCallback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
-                if (!isRunning) return
+                if (!isRunning || session.isDestroyed) return
                 choreographer.postFrameCallback(this)
 
                 val activeSettings = currentSettings
@@ -653,8 +691,11 @@ fun FilamentViewportHost(
                 val sc = session.swapChain
                 if (uiHelper.isReadyToRender && sc != null) {
                     if (session.filamentRenderer.beginFrame(sc, frameTimeNanos)) {
-                        session.filamentRenderer.render(session.view)
-                        session.filamentRenderer.endFrame()
+                        try {
+                            session.filamentRenderer.render(session.view)
+                        } finally {
+                            session.filamentRenderer.endFrame()
+                        }
                         overlaySnapshotHolder.update(
                             pendingOverlaySnapshot,
                             MotionQualityPolicy.overlayDelayFrames(motionActive)
@@ -754,11 +795,18 @@ fun FilamentViewportHost(
         }
     }
 
+    if (activeSession == null || initFailed) {
+        Box(modifier = modifier.clipToBounds())
+        return
+    }
+
     Box(modifier = modifier.clipToBounds()) {
-        AndroidView(
-            factory = { surfaceView },
-            modifier = Modifier.fillMaxSize()
-        )
+        key(sessionBackend) {
+            AndroidView(
+                factory = { surfaceView },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -883,6 +931,10 @@ fun FilamentViewportHost(
 }
 
 
+private class FilamentSessionHolder {
+    var session: FilamentSession? = null
+}
+
 private class FilamentSession private constructor(
     val appContext: Context,
     val engine: Engine,
@@ -915,6 +967,7 @@ private class FilamentSession private constructor(
     )
 
     private val envCubemapCache = LinkedHashMap<EnvCubemapKey, Texture>()
+    private var currentEnvCubemap: Texture? = null
     private var currentSolidSkybox: Skybox? = null
     private var currentColorGrading: ColorGrading? = null
 
@@ -932,7 +985,9 @@ private class FilamentSession private constructor(
     private var lastPostProcessSnapshot: PostProcessSettings? = null
     private var lastPostProcessShadingMode: ShadingMode? = null
     private var lastPostProcessStudioSettings: StudioSettings? = null
+    @Volatile
     private var destroyed = false
+    val isDestroyed: Boolean get() = destroyed
     private var lastGeometrySignature: Int = 0
     private var pendingMaterialScene: StudioScene? = null
     private var pendingMaterialShowGrid: Boolean = true
@@ -1004,6 +1059,7 @@ private class FilamentSession private constructor(
                 RenderEngine.FILAMENT_OPENGL, RenderEngine.FILAMENT_AUTO -> Engine.create(Engine.Backend.OPENGL)
             }
 
+            try {
             val filamentRenderer = engine.createRenderer()
             val filamentScene = engine.createScene()
             val view = engine.createView()
@@ -1045,6 +1101,11 @@ private class FilamentSession private constructor(
                 resourceLoader = resourceLoader,
                 isVulkan = isVulkan
             )
+            } catch (err: Throwable) {
+                runCatching { engine.flushAndWait() }
+                runCatching { engine.destroy() }
+                throw err
+            }
         }
     }
 
@@ -1903,9 +1964,12 @@ private class FilamentSession private constructor(
             )
             val cubemap = envCubemapCache[cacheKey] ?: run {
                 if (envCubemapCache.size >= 6) {
-                    val oldestKey = envCubemapCache.keys.first()
-                    envCubemapCache.remove(oldestKey)?.let { oldTex ->
-                        runCatching { engine.destroyTexture(oldTex) }
+                    val evictKey = envCubemapCache.entries
+                        .firstOrNull { it.value !== currentEnvCubemap }?.key
+                    if (evictKey != null) {
+                        envCubemapCache.remove(evictKey)?.let { oldTex ->
+                            runCatching { engine.destroyTexture(oldTex) }
+                        }
                     }
                 }
                 val created = buildStudioCubemapTexture(
@@ -1931,6 +1995,7 @@ private class FilamentSession private constructor(
                 .intensity(iblIntensity)
                 .build(engine)
             filamentScene.indirectLight = newIbl
+            currentEnvCubemap = cubemap
             currentIndirectLight?.let { old -> engine.destroyIndirectLight(old) }
             currentIndirectLight = newIbl
 
@@ -1946,14 +2011,13 @@ private class FilamentSession private constructor(
             val newSolidSkybox = Skybox.Builder()
                 .color(bgR, bgG, bgB, 1f)
                 .build(engine)
-            currentSolidSkybox?.let { old -> engine.destroySkybox(old) }
-            currentSolidSkybox = newSolidSkybox
-
             val newSkybox = Skybox.Builder()
                 .environment(cubemap)
                 .intensity(if (isSolid) 26_000f else 18_000f)
                 .build(engine)
             filamentScene.skybox = if (scene.postProcess.showSkybox) newSkybox else newSolidSkybox
+            currentSolidSkybox?.let { old -> engine.destroySkybox(old) }
+            currentSolidSkybox = newSolidSkybox
             currentSkybox?.let { old -> engine.destroySkybox(old) }
             currentSkybox = newSkybox
         }.onFailure { err ->
@@ -2201,53 +2265,58 @@ private class FilamentSession private constructor(
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        runCatching { engine.flushAndWait() }
+        val finalSwapChain = swapChain
+        swapChain = null
+        if (finalSwapChain != null) {
+            runCatching { engine.destroySwapChain(finalSwapChain) }
+            runCatching { engine.flushAndWait() }
+        }
+        runCatching { filamentScene.indirectLight = null }
+        runCatching { filamentScene.skybox = null }
+        runCatching { view.colorGrading = null }
+        runCatching { view.scene = null }
+        runCatching { view.camera = null }
+        currentAsset?.let { asset ->
+            runCatching { filamentScene.removeEntities(asset.entities) }
+            runCatching { assetLoader.destroyAsset(asset) }
+            currentAsset = null
+            nodeEntityById = emptyMap()
+        }
+        for (entity in activeLightEntities) {
+            runCatching { filamentScene.removeEntity(entity) }
+            runCatching { engine.destroyEntity(entity) }
+            runCatching { EntityManager.get().destroy(entity) }
+        }
+        activeLightEntities.clear()
+        lightEntityByNodeId.clear()
+        appliedTransformByNodeId.clear()
+        destroyNativeOverlay()
+        currentIndirectLight?.let { runCatching { engine.destroyIndirectLight(it) } }
+        currentIndirectLight = null
+        currentSkybox?.let { runCatching { engine.destroySkybox(it) } }
+        currentSolidSkybox?.let { runCatching { engine.destroySkybox(it) } }
+        currentSolidSkybox = null
+        currentSkybox = null
+        for (tex in envCubemapCache.values) {
+            runCatching { engine.destroyTexture(tex) }
+        }
+        envCubemapCache.clear()
+        currentEnvCubemap = null
+        currentColorGrading?.let { runCatching { engine.destroyColorGrading(it) } }
+        currentColorGrading = null
+        runCatching { resourceLoader.destroy() }
+        runCatching { assetLoader.destroy() }
+        runCatching { materialProvider.destroyMaterials() }
+        runCatching { materialProvider.destroy() }
+        runCatching { engine.destroyView(view) }
+        runCatching { engine.destroyScene(filamentScene) }
+        runCatching { engine.destroyCameraComponent(cameraEntity) }
+        runCatching { EntityManager.get().destroy(cameraEntity) }
+        runCatching { engine.destroyRenderer(filamentRenderer) }
+        runCatching { engine.flushAndWait() }
         var engineDestroyed = false
         runCatching {
-            currentAsset?.let { asset ->
-                filamentScene.removeEntities(asset.entities)
-                assetLoader.destroyAsset(asset)
-                currentAsset = null
-                nodeEntityById = emptyMap()
-            }
-            for (entity in activeLightEntities) {
-                filamentScene.removeEntity(entity)
-                engine.destroyEntity(entity)
-                EntityManager.get().destroy(entity)
-            }
-            activeLightEntities.clear()
-            lightEntityByNodeId.clear()
-            appliedTransformByNodeId.clear()
-
-            currentIndirectLight?.let { engine.destroyIndirectLight(it) }
-            currentIndirectLight = null
-            currentSkybox?.let { engine.destroySkybox(it) }
-            currentSolidSkybox?.let { engine.destroySkybox(it) }
-            currentSolidSkybox = null
-            currentSkybox = null
-            for (tex in envCubemapCache.values) {
-                engine.destroyTexture(tex)
-            }
-            envCubemapCache.clear()
-            currentColorGrading?.let { engine.destroyColorGrading(it) }
-            currentColorGrading = null
-
-            destroyNativeOverlay()
-            resourceLoader.destroy()
-            assetLoader.destroy()
-            materialProvider.destroyMaterials()
-            materialProvider.destroy()
-
-            engine.destroyView(view)
-            engine.destroyScene(filamentScene)
-            engine.destroyCameraComponent(cameraEntity)
-            EntityManager.get().destroy(cameraEntity)
-            engine.destroyRenderer(filamentRenderer)
-            val finalSwapChain = swapChain
-            swapChain = null
-            if (finalSwapChain != null) {
-                runCatching { engine.destroySwapChain(finalSwapChain) }
-            }
-            runCatching { engine.flushAndWait() }
             engine.destroy()
             engineDestroyed = true
         }

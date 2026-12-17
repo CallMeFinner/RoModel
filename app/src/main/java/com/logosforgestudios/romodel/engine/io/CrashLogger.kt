@@ -81,9 +81,15 @@ object CrashLogger {
         prefs.edit().putLong(KEY_LAST_EXIT_TIMESTAMP, info.timestamp).commit()
         val trace = runCatching {
             info.traceInputStream?.use { input ->
-                val bytes = ByteArray(MAX_TRACE_BYTES)
-                val read = input.read(bytes)
-                if (read > 0) String(bytes, 0, read, Charsets.UTF_8) else null
+                val buffer = ByteArray(MAX_TRACE_BYTES)
+                var total = 0
+                while (total < buffer.size) {
+                    val read = input.read(buffer, total, buffer.size - total)
+                    if (read <= 0) break
+                    total += read
+                }
+                val bytes = buffer.copyOf(total)
+                if (bytes.isNotEmpty()) CrashLogFormat.summarizeExitTrace(bytes) else null
             }
         }.getOrNull()
         val details = buildString {
@@ -95,7 +101,7 @@ object CrashLogger {
             appendLine("Description : ${info.description ?: "(none)"}")
             appendLine("Process     : ${info.processName} pid=${info.pid}")
             if (!trace.isNullOrBlank()) {
-                appendLine("--- Exit trace (may be truncated) ---")
+                appendLine("--- Exit trace summary (printable strings) ---")
                 appendLine(trace)
             }
         }
@@ -347,6 +353,39 @@ object CrashLogFormat {
         }
         val date = Date(epochMillis)
         return "${manila.format(date)} / ${utc.format(date)}"
+    }
+
+    fun summarizeExitTrace(bytes: ByteArray): String {
+        val strings = ArrayList<String>()
+        val current = StringBuilder()
+        fun flush() {
+            if (current.length >= 4) strings.add(current.toString())
+            current.setLength(0)
+        }
+        for (b in bytes) {
+            val c = b.toInt() and 0xFF
+            if (c in 32..126) current.append(c.toChar()) else flush()
+        }
+        flush()
+        val keywords = listOf(
+            "SIGSEGV", "SIGABRT", "SIGBUS", "SEGV_", "null pointer", "FEngine", "JobSystem",
+            "vkCmd", "vulkan.adreno", "libfilament", "RenderThread", "fault", "Abort message"
+        )
+        val picked = LinkedHashSet<String>()
+        for (value in strings) {
+            val trimmed = value.trim()
+            if (trimmed.length < 4) continue
+            if (keywords.any { trimmed.contains(it) }) picked.add(trimmed.take(240))
+            if (picked.size >= 40) break
+        }
+        if (picked.isEmpty()) {
+            for (value in strings) {
+                val trimmed = value.trim()
+                if (trimmed.length >= 8 && trimmed.any { it.isLetter() }) picked.add(trimmed.take(240))
+                if (picked.size >= 20) break
+            }
+        }
+        return if (picked.isEmpty()) "(no printable trace strings)" else picked.joinToString("\n")
     }
 
     fun exitReasonName(reason: Int): String = when (reason) {

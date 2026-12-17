@@ -29,6 +29,23 @@ class CrashLogFormatTest {
     }
 
     @Test
+    fun exitTraceSummaryExtractsKeyFramesFromBinary() {
+        val binary = byteArrayOf(0, 1, 2) +
+            "SIGSEGV".toByteArray() + byteArrayOf(0, 16) +
+            "SEGV_MAPERR null pointer dereference".toByteArray() + byteArrayOf(1, 2) +
+            "FEngine::loop".toByteArray() + byteArrayOf(0) +
+            "qglinternal::vkCmdPipelineBarrier".toByteArray() + byteArrayOf(3) +
+            "/vendor/lib64/hw/vulkan.adreno.so".toByteArray() + byteArrayOf(0, 0) +
+            "random register junk here".toByteArray()
+        val out = CrashLogFormat.summarizeExitTrace(binary)
+        assertTrue(out.contains("SIGSEGV"))
+        assertTrue(out.contains("vkCmdPipelineBarrier"))
+        assertTrue(out.contains("vulkan.adreno"))
+        assertFalse(out.contains("random register"))
+        assertTrue(out.all { it.code in 10..126 })
+    }
+
+    @Test
     fun exitReasonNamesDistinguishCrashFromUserExit() {
         assertEquals("CRASH_NATIVE", CrashLogFormat.exitReasonName(ApplicationExitInfo.REASON_CRASH_NATIVE))
         assertEquals("CRASH", CrashLogFormat.exitReasonName(ApplicationExitInfo.REASON_CRASH))
