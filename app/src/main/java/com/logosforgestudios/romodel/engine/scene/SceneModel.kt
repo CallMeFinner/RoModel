@@ -185,6 +185,30 @@ data class PostProcessSettings(
 ) {
     fun deepCopy(): PostProcessSettings = copy(fogColor = fogColor.copyOf())
 
+    fun vulkanSafeCopy(): PostProcessSettings = copy(
+        showSkybox = false,
+        colorGradingQuality = FilamentQuality.LOW,
+        bloomEnabled = false,
+        bloomStarburst = false,
+        bloomChromaticAberration = 0f,
+        ssaoEnabled = false,
+        ssctEnabled = false,
+        dofEnabled = false,
+        ssrEnabled = false,
+        screenSpaceRefraction = false,
+        shadowType = FilamentShadowType.PCF,
+        vignetteEnabled = false,
+        fogEnabled = false,
+        msaaEnabled = false,
+        msaaSampleCount = 0,
+        msaaCustomResolve = false,
+        taaEnabled = false,
+        ditheringEnabled = false,
+        guardBandEnabled = false,
+        hdrQuality = FilamentQuality.LOW,
+        fogColor = fogColor.copyOf()
+    )
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is PostProcessSettings) return false

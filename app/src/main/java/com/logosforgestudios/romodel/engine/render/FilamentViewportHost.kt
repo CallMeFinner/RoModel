@@ -543,7 +543,7 @@ fun FilamentViewportHost(
                 if (motionQualityChanged) {
                     appliedMotionQuality = motionActive
                     session.view.dynamicResolutionOptions = session.view.dynamicResolutionOptions.apply {
-                        enabled = true
+                        enabled = !session.vulkanSafeMode
                         quality = if (motionActive) View.QualityLevel.LOW else View.QualityLevel.MEDIUM
                         minScale = MotionQualityPolicy.dynamicMinScale(motionActive)
                         maxScale = MotionQualityPolicy.dynamicMaxScale(motionActive)
@@ -946,7 +946,8 @@ private class FilamentSession private constructor(
     val materialProvider: UbershaderProvider,
     val assetLoader: AssetLoader,
     val resourceLoader: ResourceLoader,
-    val isVulkan: Boolean
+    val isVulkan: Boolean,
+    val vulkanSafeMode: Boolean = false
 ) {
     var swapChain: SwapChain? = null
     var vulkanPresentedFrames: Int = 0
@@ -1070,15 +1071,19 @@ private class FilamentSession private constructor(
             view.camera = filamentCamera
 
 
+            val safeMode = isVulkan && VulkanSafetyGuard.isVulkanSafeModeDevice()
+            if (safeMode) {
+                CrashLogger.log("Vulkan Safe Mode active: Adreno 6xx/bengal class, barrier-heavy post features disabled")
+            }
             view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
-                enabled = true
+                enabled = !safeMode
                 quality = View.QualityLevel.MEDIUM
                 minScale = MotionQualityPolicy.IDLE_DYNAMIC_MIN_SCALE
                 maxScale = MotionQualityPolicy.IDLE_DYNAMIC_MAX_SCALE
                 sharpness = 0.9f
             }
             view.renderQuality = view.renderQuality.apply {
-                hdrColorBuffer = View.QualityLevel.MEDIUM
+                hdrColorBuffer = if (safeMode) View.QualityLevel.LOW else View.QualityLevel.MEDIUM
             }
             view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
                 enabled = false
@@ -1099,7 +1104,8 @@ private class FilamentSession private constructor(
                 materialProvider = materialProvider,
                 assetLoader = assetLoader,
                 resourceLoader = resourceLoader,
-                isVulkan = isVulkan
+                isVulkan = isVulkan,
+                vulkanSafeMode = safeMode
             )
             } catch (err: Throwable) {
                 runCatching { engine.flushAndWait() }
@@ -1408,20 +1414,20 @@ private class FilamentSession private constructor(
         motionQualityApplied = motionActive
         runCatching {
             view.ambientOcclusionOptions = view.ambientOcclusionOptions.apply {
-                enabled = if (motionActive) false else pp.ssaoEnabled
+                enabled = if (motionActive || vulkanSafeMode) false else pp.ssaoEnabled
             }
             view.bloomOptions = view.bloomOptions.apply {
-                enabled = if (motionActive || shadingMode == ShadingMode.SOLID) false else pp.bloomEnabled
+                enabled = if (motionActive || vulkanSafeMode || shadingMode == ShadingMode.SOLID) false else pp.bloomEnabled
             }
             view.setShadowingEnabled(if (motionActive) false else pp.shadowingEnabled)
             view.setShadowType(
-                if (motionActive) View.ShadowType.PCF else pp.shadowType.toFilamentShadowType()
+                if (motionActive || vulkanSafeMode) View.ShadowType.PCF else pp.shadowType.toFilamentShadowType()
             )
             view.setScreenSpaceRefractionEnabled(
-                if (motionActive) false else pp.screenSpaceRefraction
+                if (motionActive || vulkanSafeMode) false else pp.screenSpaceRefraction
             )
             view.renderQuality = view.renderQuality.apply {
-                hdrColorBuffer = if (motionActive) {
+                hdrColorBuffer = if (motionActive || vulkanSafeMode) {
                     View.QualityLevel.LOW
                 } else {
                     pp.hdrQuality.toFilamentQuality()
@@ -1441,7 +1447,7 @@ private class FilamentSession private constructor(
         fovDeg: Float,
         viewportHeightPx: Float
     ): Boolean {
-        if (destroyed) return false
+        if (destroyed || vulkanSafeMode) return false
         if (android.os.SystemClock.uptimeMillis() < nativeOverlayRetryAfterMs) return false
         val result = runCatching {
             ensureNativeOverlay()
@@ -1753,7 +1759,7 @@ private class FilamentSession private constructor(
 
     fun syncLightsAndEnvironmentIfNeeded(scene: StudioScene, shadingMode: ShadingMode, shadowMapSize: Int) {
         if (destroyed) return
-        val clampedShadowMapSize = shadowMapSize.coerceIn(512, 4096)
+        val clampedShadowMapSize = if (vulkanSafeMode) 512 else shadowMapSize.coerceIn(512, 4096)
         if (scene === lastLightScene &&
             shadingMode == lastLightShadingMode &&
             clampedShadowMapSize == lastShadowMapSize &&
@@ -1798,7 +1804,7 @@ private class FilamentSession private constructor(
                 normalBias = nBias.coerceIn(0.0f, 3.0f)
                 shadowNearHint = 0.25f
                 shadowFarHint = farHint.coerceIn(6f, 120f)
-                shadowCascades = cascades.coerceIn(1, 4)
+                shadowCascades = if (vulkanSafeMode) 1 else cascades.coerceIn(1, 4)
                 stable = true
                 lispsm = true
                 screenSpaceContactShadows = false
@@ -2026,11 +2032,12 @@ private class FilamentSession private constructor(
     }
 
     fun syncPostProcessIfNeeded(
-        pp: PostProcessSettings,
+        requestedPp: PostProcessSettings,
         shadingMode: ShadingMode,
         settings: StudioSettings
     ) {
         if (destroyed) return
+        val pp = if (vulkanSafeMode) requestedPp.vulkanSafeCopy() else requestedPp
         if (pp === lastPostProcessRef &&
             shadingMode == lastPostProcessShadingMode &&
             settings === lastPostProcessStudioSettings &&
@@ -2194,7 +2201,7 @@ private class FilamentSession private constructor(
 
 
             view.screenSpaceReflectionsOptions = view.screenSpaceReflectionsOptions.apply {
-                enabled = if (isSolid) false else (pp.ssrEnabled || settings.ssrEnabled)
+                enabled = if (isSolid || vulkanSafeMode) false else (pp.ssrEnabled || settings.ssrEnabled)
                 thickness = pp.ssrThickness
                 bias = pp.ssrBias
                 maxDistance = pp.ssrMaxDistance
@@ -2233,25 +2240,25 @@ private class FilamentSession private constructor(
                 View.AntiAliasing.NONE
             }
             view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
-                val samples = if (pp.msaaEnabled) pp.msaaSampleCount else settings.msaaSamples
+                val samples = if (vulkanSafeMode) 0 else if (pp.msaaEnabled) pp.msaaSampleCount else settings.msaaSamples
                 enabled = samples >= 2
                 sampleCount = samples.coerceIn(2, 4)
                 customResolve = pp.msaaCustomResolve
             }
             view.temporalAntiAliasingOptions = view.temporalAntiAliasingOptions.apply {
-                enabled = pp.taaEnabled || settings.taaEnabled
+                enabled = !vulkanSafeMode && (pp.taaEnabled || settings.taaEnabled)
                 feedback = pp.taaFeedback
                 sharpness = pp.taaSharpness
                 preventFlickering = pp.taaPreventFlickering
                 historyReprojection = pp.taaHistoryReprojection
             }
-            view.dithering = if (pp.ditheringEnabled && settings.ditheringEnabled) {
+            view.dithering = if (!vulkanSafeMode && pp.ditheringEnabled && settings.ditheringEnabled) {
                 View.Dithering.TEMPORAL
             } else {
                 View.Dithering.NONE
             }
             view.guardBandOptions = view.guardBandOptions.apply {
-                enabled = pp.guardBandEnabled || settings.guardBandEnabled
+                enabled = !vulkanSafeMode && (pp.guardBandEnabled || settings.guardBandEnabled)
             }
             view.isFrustumCullingEnabled = pp.frustumCullingEnabled && settings.frustumCullingEnabled
             view.renderQuality = view.renderQuality.apply {

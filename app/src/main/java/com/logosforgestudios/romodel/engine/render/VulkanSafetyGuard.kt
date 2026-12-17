@@ -24,8 +24,45 @@ object VulkanSafetyGuard {
         "mt65", "mt67", "powervr", "rogue", "mali-t", "mali-4"
     )
 
+    private val ADRENO_6XX_BOARDS = listOf(
+        "bengal", "khaje", "holi", "blair", "sm4250", "sm4350", "sm4375",
+        "sm4450", "sm6115", "sm6125", "sm6150", "sm6225", "sm6250",
+        "sm6350", "sm6375", "sm7125", "sm7150", "sm7225", "sm7250",
+        "sm7325", "sm7450"
+    )
+
+    fun isAdreno6xxClass(
+        hardware: String?,
+        board: String?,
+        product: String?,
+        socModel: String?,
+        device: String?
+    ): Boolean {
+        val identity = listOf(hardware, board, product, socModel, device)
+            .joinToString(" ") { it.orEmpty() }
+            .lowercase()
+        if (identity.contains("adreno") && Regex("""adreno\D{0,8}6\d{2}""").containsMatchIn(identity)) {
+            return true
+        }
+        return ADRENO_6XX_BOARDS.any { identity.contains(it) }
+    }
+
+    fun isVulkanSafeModeDevice(): Boolean = isAdreno6xxClass(
+        hardware = Build.HARDWARE,
+        board = Build.BOARD,
+        product = Build.PRODUCT,
+        socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null,
+        device = Build.DEVICE
+    )
+
+    fun crashBlacklistThreshold(safeModeClass: Boolean): Int =
+        if (safeModeClass) 1 else BLACKLIST_CRASH_THRESHOLD
+
     fun shouldBlacklistForCrashCount(consecutiveCrashes: Int): Boolean =
         consecutiveCrashes >= BLACKLIST_CRASH_THRESHOLD
+
+    fun shouldBlacklistForCrashCount(consecutiveCrashes: Int, safeModeClass: Boolean): Boolean =
+        consecutiveCrashes >= crashBlacklistThreshold(safeModeClass)
 
     fun shouldBlacklistForSwapChainFailure(presentedFrames: Int): Boolean =
         presentedFrames < HEALTHY_FRAME_COUNT
@@ -45,9 +82,12 @@ object VulkanSafetyGuard {
 
         if (prefs.getBoolean(KEY_INIT_IN_PROGRESS, false)) {
             val crashes = prefs.getInt(KEY_CONSECUTIVE_CRASHES, 0) + 1
-            val blacklistNow = shouldBlacklistForCrashCount(crashes)
-            val reason = "Previous launch terminated during Filament Vulkan initialization (strike $crashes/$BLACKLIST_CRASH_THRESHOLD) on " +
-                "${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT}, hw=${Build.HARDWARE})."
+            val safeModeClass = isVulkanSafeModeDevice()
+            val threshold = crashBlacklistThreshold(safeModeClass)
+            val blacklistNow = shouldBlacklistForCrashCount(crashes, safeModeClass)
+            val reason = "Previous launch terminated during Filament Vulkan initialization (strike $crashes/$threshold" +
+                (if (safeModeClass) ", Adreno 6xx safe-mode class" else "") +
+                ") on ${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT}, hw=${Build.HARDWARE}, board=${Build.BOARD})."
             Log.e(TAG, reason)
             prefs.edit()
                 .putBoolean(KEY_INIT_IN_PROGRESS, false)

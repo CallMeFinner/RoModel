@@ -366,6 +366,7 @@ private fun VideoGraphicsPane(
     onSettingsChanged: (StudioSettings) -> Unit
 ) {
     val context = LocalContext.current
+    val vulkanSafeModeDevice = remember { VulkanSafetyGuard.isVulkanSafeModeDevice() }
     val dm = context.resources.displayMetrics
     val scaledW = (dm.widthPixels * settings.renderScale).roundToInt().coerceAtLeast(1)
     val scaledH = (dm.heightPixels * settings.renderScale).roundToInt().coerceAtLeast(1)
@@ -473,7 +474,7 @@ private fun VideoGraphicsPane(
                     ) {
                         Text(
                             text = when (settings.renderEngine) {
-                                RenderEngine.FILAMENT_VULKAN -> "VULKAN"
+                                RenderEngine.FILAMENT_VULKAN -> if (vulkanSafeModeDevice) "VULKAN SAFE" else "VULKAN"
                                 RenderEngine.FILAMENT_OPENGL -> "GLES 3.0"
                                 RenderEngine.FILAMENT_AUTO -> "AUTO GPU"
                             },
@@ -531,7 +532,11 @@ private fun VideoGraphicsPane(
 
         SettingsCard(
             title = "Graphics Backend",
-            subtitle = "Select the GPU driver path used by the 3D viewport."
+            subtitle = if (vulkanSafeModeDevice) {
+                "Vulkan Safe Mode on this Adreno 6xx device: refraction, SSR, SSAO, bloom, MSAA/TAA and dynamic resolution are disabled on Vulkan after a native driver crash in vkCmdPipelineBarrier. OpenGL keeps full quality. One Vulkan init crash blacklists Vulkan until you tap Vulkan again to retry."
+            } else {
+                "Select the GPU driver path used by the 3D viewport."
+            }
         ) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
