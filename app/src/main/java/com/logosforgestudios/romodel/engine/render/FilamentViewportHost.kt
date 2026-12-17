@@ -937,7 +937,8 @@ private class FilamentSession private constructor(
         private set
     var nativeOverlayActive: Boolean = false
         private set
-    private var nativeOverlayFailed = false
+    private var nativeOverlayRetryAfterMs = 0L
+    private var nativeOverlayFailures = 0
     private var overlayMaterialInstance: MaterialInstance? = null
     private var overlayEntity: Int = 0
     private var overlayVertexBuffer: VertexBuffer? = null
@@ -948,6 +949,8 @@ private class FilamentSession private constructor(
     private var overlayRequiredAttributes: Set<VertexBuffer.VertexAttribute> = emptySet()
     private val overlayBuilder = RibbonBuilder()
     private val overlayOutlineCacheHolder = SelectedOutlineCacheHolder()
+    private var retiredOverlayVertexBuffer: VertexBuffer? = null
+    private var retiredOverlayIndexBuffer: IndexBuffer? = null
     private var overlayVertexUploadBuffer: ByteBuffer? = null
     private var overlayIndexUploadBuffer: ByteBuffer? = null
     private var lastOverlayScene: StudioScene? = null
@@ -1051,8 +1054,14 @@ private class FilamentSession private constructor(
         if (scene === lastCheckedScene && showGrid == lastCheckedShowGrid && currentAsset != null &&
             pendingMaterial == null && pendingGeometry == null
         ) {
-            if (lastFailedSignature == Int.MIN_VALUE) return mergedPresentedScene(scene)
-            if (nowMs - lastRebuildAttemptMs < REBUILD_RETRY_MS) return mergedPresentedScene(scene)
+            if (lastFailedSignature == Int.MIN_VALUE) {
+                syncTransformsIfNeeded(scene)
+                return mergedPresentedScene(scene)
+            }
+            if (nowMs - lastRebuildAttemptMs < REBUILD_RETRY_MS) {
+                syncTransformsIfNeeded(scene)
+                return mergedPresentedScene(scene)
+            }
             rebuildSceneAsset(scene, showGrid, nowMs)
             return mergedPresentedScene(scene)
         }
@@ -1122,6 +1131,7 @@ private class FilamentSession private constructor(
     }
 
     private fun mergedPresentedScene(scene: StudioScene): StudioScene {
+        syncTransformsIfNeeded(scene)
         val presented = presentedScene ?: return scene
         if (presented === scene) return scene
         val cached = mergedCacheResult
@@ -1276,23 +1286,27 @@ private class FilamentSession private constructor(
     private fun syncTransformsIfNeeded(scene: StudioScene) {
         val transSig = computeTransformSignature(scene)
         if (transSig == lastTransformSignature) return
-        lastTransformSignature = transSig
         if (currentAsset == null) return
+        var allApplied = true
         val tm = engine.transformManager
         tm.openLocalTransformTransaction()
         try {
             for (node in scene.nodes) {
-                if (!node.visible) continue
                 if (appliedTransformByNodeId[node.id] == node.transform) continue
                 val entity = nodeEntityById[node.id] ?: 0
                 if (entity != 0 && tm.hasComponent(entity)) {
                     val ti = tm.getInstance(entity)
                     tm.setTransform(ti, node.transform.toMatrix().m)
                     appliedTransformByNodeId[node.id] = node.transform
+                } else if (node.visible) {
+                    allApplied = false
                 }
             }
         } finally {
             tm.commitLocalTransformTransaction()
+        }
+        if (allApplied) {
+            lastTransformSignature = transSig
         }
     }
 
@@ -1340,7 +1354,8 @@ private class FilamentSession private constructor(
         fovDeg: Float,
         viewportHeightPx: Float
     ): Boolean {
-        if (destroyed || nativeOverlayFailed) return false
+        if (destroyed) return false
+        if (android.os.SystemClock.uptimeMillis() < nativeOverlayRetryAfterMs) return false
         val result = runCatching {
             ensureNativeOverlay()
             if (nativeOverlayActive &&
@@ -1356,7 +1371,7 @@ private class FilamentSession private constructor(
                 viewportHeightPx == lastOverlayViewportHeightPx &&
                 lastOverlayIndexCount >= 0
             ) {
-                return@runCatching true
+                return@runCatching lastOverlayIndexCount == 0 || overlayInScene
             }
             overlayBuilder.reset()
             val node = selectedNodeId?.let { scene.findNode(it) }
@@ -1401,10 +1416,11 @@ private class FilamentSession private constructor(
             lastOverlayFovDeg = fovDeg
             lastOverlayViewportHeightPx = viewportHeightPx
             lastOverlayIndexCount = overlayBuilder.indexCount
-            true
+            nativeOverlayFailures = 0
+            node == null || !node.visible || (overlayInScene && overlayBuilder.indexCount > 0)
         }
         result.onFailure { err ->
-            Log.w(FILAMENT_TAG, "Native overlay unavailable, keeping Compose outline and gizmo: ${err.message}")
+            Log.w(FILAMENT_TAG, "Native overlay unavailable, keeping Compose outline and gizmo", err)
             disableNativeOverlay()
         }
         return result.getOrDefault(false)
@@ -1418,7 +1434,7 @@ private class FilamentSession private constructor(
             hasVertexColors = true
             alphaMode = 0
         }
-        val uvMap = intArrayOf(0)
+        val uvMap = intArrayOf(0, 1, 0, 0, 0, 0, 0, 0)
         runCatching { key.constrainMaterial(uvMap) }
         val instance = materialProvider.createMaterialInstance(
             key, uvMap, "romodel-native-overlay", null
@@ -1438,6 +1454,7 @@ private class FilamentSession private constructor(
             VertexBuffer.VertexAttribute.POSITION,
             VertexBuffer.VertexAttribute.COLOR,
             VertexBuffer.VertexAttribute.UV0,
+            VertexBuffer.VertexAttribute.UV1,
             VertexBuffer.VertexAttribute.TANGENTS
         )
         check(required.all { it in supported }) {
@@ -1490,15 +1507,20 @@ private class FilamentSession private constructor(
                 RibbonBuilder.COLOR_OFFSET_BYTES,
                 RibbonBuilder.STRIDE_BYTES
             )
-        if (VertexBuffer.VertexAttribute.UV0 in overlayRequiredAttributes) {
-            vertexBuilder.attribute(
-                VertexBuffer.VertexAttribute.UV0,
-                0,
-                VertexBuffer.AttributeType.FLOAT2,
-                RibbonBuilder.UV_OFFSET_BYTES,
-                RibbonBuilder.STRIDE_BYTES
-            )
-        }
+        vertexBuilder.attribute(
+            VertexBuffer.VertexAttribute.UV0,
+            0,
+            VertexBuffer.AttributeType.FLOAT2,
+            RibbonBuilder.UV_OFFSET_BYTES,
+            RibbonBuilder.STRIDE_BYTES
+        )
+        vertexBuilder.attribute(
+            VertexBuffer.VertexAttribute.UV1,
+            0,
+            VertexBuffer.AttributeType.FLOAT2,
+            RibbonBuilder.UV1_OFFSET_BYTES,
+            RibbonBuilder.STRIDE_BYTES
+        )
         if (VertexBuffer.VertexAttribute.TANGENTS in overlayRequiredAttributes) {
             vertexBuilder.attribute(
                 VertexBuffer.VertexAttribute.TANGENTS,
@@ -1532,11 +1554,9 @@ private class FilamentSession private constructor(
             while (nextVertexCapacity < vertexCount) nextVertexCapacity *= 2
             var nextIndexCapacity = max(overlayIndexCapacity, 1536)
             while (nextIndexCapacity < indexCount) nextIndexCapacity *= 2
-            val oldVertexBuffer = overlayVertexBuffer
-            val oldIndexBuffer = overlayIndexBuffer
+            retiredOverlayVertexBuffer = overlayVertexBuffer
+            retiredOverlayIndexBuffer = overlayIndexBuffer
             createOverlayBuffers(nextVertexCapacity, nextIndexCapacity)
-            oldVertexBuffer?.let { runCatching { engine.destroyVertexBuffer(it) } }
-            oldIndexBuffer?.let { runCatching { engine.destroyIndexBuffer(it) } }
         }
         val vertexBytes = vertexCount * RibbonBuilder.STRIDE_BYTES
         var vertexUpload = overlayVertexUploadBuffer
@@ -1592,16 +1612,19 @@ private class FilamentSession private constructor(
             filamentScene.addEntity(overlayEntity)
             overlayInScene = true
         }
+        retiredOverlayVertexBuffer?.let { runCatching { engine.destroyVertexBuffer(it) } }
+        retiredOverlayVertexBuffer = null
+        retiredOverlayIndexBuffer?.let { runCatching { engine.destroyIndexBuffer(it) } }
+        retiredOverlayIndexBuffer = null
     }
 
     private fun disableNativeOverlay() {
-        nativeOverlayFailed = true
-        nativeOverlayActive = false
+        nativeOverlayFailures++
+        nativeOverlayRetryAfterMs = android.os.SystemClock.uptimeMillis() +
+            minOf(1000L shl minOf(nativeOverlayFailures, 5), 30000L)
         lastOverlayIndexCount = -1
-        if (overlayInScene && overlayEntity != 0) {
-            runCatching { filamentScene.removeEntity(overlayEntity) }
-            overlayInScene = false
-        }
+        lastOverlayScene = null
+        destroyNativeOverlay()
     }
 
     private fun destroyNativeOverlay() {
@@ -1623,6 +1646,14 @@ private class FilamentSession private constructor(
             runCatching { engine.destroyIndexBuffer(buffer) }
         }
         overlayIndexBuffer = null
+        retiredOverlayVertexBuffer?.let { buffer ->
+            runCatching { engine.destroyVertexBuffer(buffer) }
+        }
+        retiredOverlayVertexBuffer = null
+        retiredOverlayIndexBuffer?.let { buffer ->
+            runCatching { engine.destroyIndexBuffer(buffer) }
+        }
+        retiredOverlayIndexBuffer = null
         overlayMaterialInstance?.let { instance ->
             runCatching { engine.destroyMaterialInstance(instance) }
         }
@@ -2355,8 +2386,9 @@ private class FilamentSession private constructor(
     private fun computeTransformSignature(scene: StudioScene): Int {
         var h = 17
         for (node in scene.nodes) {
-            if (!node.visible) continue
             h = h * 31 + node.id.hashCode()
+            h = h * 31 + (node.parentId?.hashCode() ?: 0)
+            h = h * 31 + if (node.visible) 1 else 0
             h = h * 31 + node.transform.position.x.toBits()
             h = h * 31 + node.transform.position.y.toBits()
             h = h * 31 + node.transform.position.z.toBits()

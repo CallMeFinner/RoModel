@@ -40,7 +40,12 @@ class NativeOverlayGeometryTest {
         val firstY = builder.vertices[1]
         val secondY = builder.vertices[RibbonBuilder.FLOATS_PER_VERTEX + 1]
         assertEquals(expectedHalf * 2f, abs(firstY - secondY), 0.0001f)
-        assertTrue(builder.vertices[0] < -1f)
+        assertEquals(-1f, builder.vertices[0], 0.0001f)
+        assertEquals(15, RibbonBuilder.FLOATS_PER_VERTEX)
+        assertEquals(60, RibbonBuilder.STRIDE_BYTES)
+        assertEquals(28, RibbonBuilder.UV_OFFSET_BYTES)
+        assertEquals(36, RibbonBuilder.UV1_OFFSET_BYTES)
+        assertEquals(44, RibbonBuilder.TANGENTS_OFFSET_BYTES)
         assertTrue(builder.indices.all { it in 0 until builder.vertexCount })
     }
 

@@ -76,8 +76,10 @@ class RibbonBuilder(initialVertexCapacity: Int = 4096) {
         vertices[base + 8] = 0f
         vertices[base + 9] = 0f
         vertices[base + 10] = 0f
-        vertices[base + 11] = 1f
-        vertices[base + 12] = 1f
+        vertices[base + 11] = 0f
+        vertices[base + 12] = 0f
+        vertices[base + 13] = 1f
+        vertices[base + 14] = 1f
         return vertexCount++
     }
 
@@ -110,12 +112,10 @@ class RibbonBuilder(initialVertexCapacity: Int = 4096) {
         if (halfStart <= 0f || halfEnd <= 0f) return
         val sideStart = ribbonSide(axis, start - eye)
         val sideEnd = ribbonSide(axis, end - eye)
-        val extendedStart = start - axis * halfStart
-        val extendedEnd = end + axis * halfEnd
-        val v0 = addVertex(extendedStart + sideStart * halfStart, color)
-        val v1 = addVertex(extendedStart - sideStart * halfStart, color)
-        val v2 = addVertex(extendedEnd + sideEnd * halfEnd, color)
-        val v3 = addVertex(extendedEnd - sideEnd * halfEnd, color)
+        val v0 = addVertex(start + sideStart * halfStart, color)
+        val v1 = addVertex(start - sideStart * halfStart, color)
+        val v2 = addVertex(end + sideEnd * halfEnd, color)
+        val v3 = addVertex(end - sideEnd * halfEnd, color)
         addTriangle(v0, v1, v2)
         addTriangle(v1, v3, v2)
     }
@@ -256,12 +256,13 @@ class RibbonBuilder(initialVertexCapacity: Int = 4096) {
     }
 
     companion object {
-        const val FLOATS_PER_VERTEX: Int = 13
+        const val FLOATS_PER_VERTEX: Int = 15
         const val STRIDE_BYTES: Int = FLOATS_PER_VERTEX * 4
         const val POSITION_OFFSET_BYTES: Int = 0
         const val COLOR_OFFSET_BYTES: Int = 12
         const val UV_OFFSET_BYTES: Int = 28
-        const val TANGENTS_OFFSET_BYTES: Int = 36
+        const val UV1_OFFSET_BYTES: Int = 36
+        const val TANGENTS_OFFSET_BYTES: Int = 44
     }
 }
 

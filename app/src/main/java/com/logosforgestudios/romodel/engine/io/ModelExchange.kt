@@ -616,7 +616,16 @@ object ModelExchange {
             return texIdx
         }
 
-        val exportNodes = scene.nodes.filter { it.visible }
+        val ancestorIds = HashSet<String>()
+        val nodeById = scene.nodes.associateBy { it.id }
+        for (node in scene.nodes) {
+            if (!node.visible) continue
+            var parentId = node.parentId
+            while (parentId != null && ancestorIds.add(parentId)) {
+                parentId = nodeById[parentId]?.parentId
+            }
+        }
+        val exportNodes = scene.nodes.filter { it.visible || it.id in ancestorIds }
         val nodeIndexById = LinkedHashMap<String, Int>(exportNodes.size)
         for ((idx, node) in exportNodes.withIndex()) {
             nodeIndexById[node.id] = idx
@@ -636,7 +645,7 @@ object ModelExchange {
         for ((idx, node) in exportNodes.withIndex()) {
             var gltfMeshIndex: Int? = null
             val mesh = node.mesh
-            if (node.type == NodeType.MESH && mesh != null && mesh.vertexCount > 0 && mesh.triangleCount > 0) {
+            if (node.visible && node.type == NodeType.MESH && mesh != null && mesh.vertexCount > 0 && mesh.triangleCount > 0) {
                 val mat = node.material.sanitized()
                 if (mat.unshaded) usesUnlit = true
                 if (mat.emissiveStrength > 1f && !mat.unshaded) usesEmissiveStrength = true
