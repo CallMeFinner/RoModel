@@ -152,7 +152,29 @@ fun StudioScreen(
     onBackToHub: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
-    val panelState = remember(state) { state.copy(renderFps = 0) }
+    val panelSceneKey = state.scene.nodes.map { node ->
+        listOf(
+            node.id,
+            node.name,
+            node.type,
+            node.parentId,
+            node.transform,
+            node.visible,
+            node.locked,
+            node.mesh?.vertexCount,
+            node.mesh?.triangleCount,
+            node.material,
+            node.light,
+            node.bone,
+            node.metadata
+        )
+    }
+    val panelStateKey = state.copy(
+        scene = state.scene.copy(nodes = emptyList()),
+        renderFps = 0,
+        sceneVersion = 0
+    ) to panelSceneKey
+    val panelState = remember(panelStateKey) { state.copy(renderFps = 0) }
     val renderer = remember { ViewportRenderer() }
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
@@ -388,7 +410,7 @@ fun StudioScreen(
                                     viewModel.applyGizmoDelta(axis, delta)?.let { renderer.updateScene(it) }
                                 },
                                 onGizmoDragEnd = { viewModel.commitGizmoDrag() },
-                                onSculptStroke = { _, worldHitPos -> viewModel.applySculptAt(worldHitPos) },
+                                onSculptStrokeBatch = { _, worldHits -> viewModel.applySculptBatch(worldHits)?.let { renderer.updateScene(it) } },
                                 onSculptStrokeEnd = { viewModel.commitSculptStroke() },
                                 scalpSelectedFaces = state.scalpSelectedFaces,
                                 scalpSelectionNodeId = state.scalpSelectionNodeId,

@@ -59,6 +59,9 @@ interface ViewportPointerActions {
     fun onGizmoDrag(axis: Int, delta: Float, tool: GizmoTool)
     fun onGizmoDragEnd()
     fun onSculptStroke(nodeId: String, worldHitPos: Vec3)
+    fun onSculptStrokeBatch(nodeId: String, worldHits: List<Vec3>) {
+        for (hit in worldHits) onSculptStroke(nodeId, hit)
+    }
     fun onSculptStrokeEnd()
     fun onBrushCursor(nodeId: String?, x: Float, y: Float, worldHitPos: Vec3?) {}
 }
@@ -67,10 +70,6 @@ class ViewportPointerEngine(
     private val actions: ViewportPointerActions,
     private val touchSlop: Float = 12f
 ) {
-    companion object {
-        const val GIZMO_FLUSH_INTERVAL_MS = 12L
-    }
-
     enum class GestureMode {
         NONE,
         ORBIT,
@@ -97,12 +96,10 @@ class ViewportPointerEngine(
     private var lastMidX = 0f
     private var lastMidY = 0f
     private var lastSpan = 0f
-    private var pendingSculptHit: Vec3? = null
-    private var lastSculptFlushMs = -1000L
+    private val pendingSculptHits = ArrayList<Vec3>()
     private var pendingGizmoDelta = 0f
     private var pendingGizmoAxis = -1
     private var pendingGizmoTool: GizmoTool = GizmoTool.MOVE
-    private var lastGizmoFlushMs = -1000L
     private var lastEventTimeMs = 0L
 
     val ownedPointerCount: Int
@@ -162,10 +159,9 @@ class ViewportPointerEngine(
                     mode = GestureMode.SCULPT
                     activeSculptNodeId = selId
                     movedBeyondSlop = true
-                    pendingSculptHit = null
-                    lastSculptFlushMs = eventTimeMs
+                    pendingSculptHits.clear()
+                    pendingSculptHits.add(hit)
                     actions.onBrushCursor(selId, pos.x, pos.y, hit)
-                    actions.onSculptStroke(selId, hit)
                     return consumedIds
                 } else {
                     actions.onBrushCursor(null, pos.x, pos.y, null)
@@ -179,7 +175,6 @@ class ViewportPointerEngine(
                     activeGizmoAxis = hitAxis
                     pendingGizmoDelta = 0f
                     pendingGizmoAxis = -1
-                    lastGizmoFlushMs = eventTimeMs - GIZMO_FLUSH_INTERVAL_MS
                     actions.setActiveGizmoAxis(hitAxis)
                     movedBeyondSlop = true
                     return consumedIds
@@ -256,13 +251,7 @@ class ViewportPointerEngine(
                         val hit = actions.pickMeshHit(nodeId, x, y)
                         actions.onBrushCursor(if (hit != null) nodeId else null, x, y, hit)
                         if (hit != null) {
-                            if (eventTimeMs - lastSculptFlushMs >= GIZMO_FLUSH_INTERVAL_MS) {
-                                pendingSculptHit = null
-                                lastSculptFlushMs = eventTimeMs
-                                actions.onSculptStroke(nodeId, hit)
-                            } else {
-                                pendingSculptHit = hit
-                            }
+                            pendingSculptHits.add(hit)
                         }
                     }
                 }
@@ -329,10 +318,24 @@ class ViewportPointerEngine(
         flushPendingGizmoDrag(lastEventTimeMs)
     }
 
+    fun flushPendingSculptForFrame() {
+        flushPendingSculpt()
+    }
+
+    private fun flushPendingSculpt() {
+        val nodeId = activeSculptNodeId
+        if (nodeId != null && pendingSculptHits.isNotEmpty()) {
+            val hits = ArrayList(pendingSculptHits)
+            pendingSculptHits.clear()
+            actions.onSculptStrokeBatch(nodeId, hits)
+        } else {
+            pendingSculptHits.clear()
+        }
+    }
+
     private fun flushPendingGizmoDrag(eventTimeMs: Long) {
         if (pendingGizmoAxis in 0..2 && abs(pendingGizmoDelta) > 1e-5f) {
             actions.onGizmoDrag(pendingGizmoAxis, pendingGizmoDelta, pendingGizmoTool)
-            lastGizmoFlushMs = eventTimeMs
         }
         pendingGizmoDelta = 0f
         pendingGizmoAxis = -1
@@ -345,12 +348,7 @@ class ViewportPointerEngine(
             activeGizmoAxis = -1
             actions.onGizmoDragEnd()
         } else if (mode == GestureMode.SCULPT) {
-            val nodeId = activeSculptNodeId
-            val pending = pendingSculptHit
-            if (nodeId != null && pending != null) {
-                actions.onSculptStroke(nodeId, pending)
-            }
-            pendingSculptHit = null
+            flushPendingSculpt()
             activeSculptNodeId = null
             actions.onBrushCursor(null, lastX, lastY, null)
             actions.onSculptStrokeEnd()
@@ -371,7 +369,7 @@ fun ViewportView(
     onSelectNode: (String?) -> Unit,
     onGizmoDrag: (axis: Int, delta: Float, tool: GizmoTool) -> Unit,
     onGizmoDragEnd: () -> Unit,
-    onSculptStroke: (nodeId: String, worldHitPos: Vec3) -> Unit,
+    onSculptStrokeBatch: (nodeId: String, worldHits: List<Vec3>) -> Unit,
     onSculptStrokeEnd: () -> Unit,
     scalpSelectedFaces: Set<Int> = emptySet(),
     scalpSelectionNodeId: String? = null,
@@ -390,7 +388,7 @@ fun ViewportView(
     val currentOnSelectNode by rememberUpdatedState(onSelectNode)
     val currentOnGizmoDrag by rememberUpdatedState(onGizmoDrag)
     val currentOnGizmoDragEnd by rememberUpdatedState(onGizmoDragEnd)
-    val currentOnSculptStroke by rememberUpdatedState(onSculptStroke)
+    val currentOnSculptStrokeBatch by rememberUpdatedState(onSculptStrokeBatch)
     val currentOnSculptStrokeEnd by rememberUpdatedState(onSculptStrokeEnd)
     val currentOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
     val currentBrushRadius by rememberUpdatedState(brushRadius)
@@ -444,7 +442,9 @@ fun ViewportView(
                     currentOnGizmoDrag(axis, delta, tool)
                 override fun onGizmoDragEnd() = currentOnGizmoDragEnd()
                 override fun onSculptStroke(nodeId: String, worldHitPos: Vec3) =
-                    currentOnSculptStroke(nodeId, worldHitPos)
+                    currentOnSculptStrokeBatch(nodeId, listOf(worldHitPos))
+                override fun onSculptStrokeBatch(nodeId: String, worldHits: List<Vec3>) =
+                    currentOnSculptStrokeBatch(nodeId, worldHits)
                 override fun onSculptStrokeEnd() = currentOnSculptStrokeEnd()
                 override fun onBrushCursor(nodeId: String?, x: Float, y: Float, worldHitPos: Vec3?) {
                     brushCursor.value = if (nodeId != null && worldHitPos != null && currentBrushRadius > 0f) {
@@ -532,7 +532,10 @@ fun ViewportView(
             scalpSelectionNodeId = scalpSelectionNodeId,
             scalpPaintMode = scalpPaintMode,
             onFpsUpdate = { fps -> currentOnFpsUpdate(fps) },
-            onBeforeRenderFrame = { pointerEngine.flushPendingGizmoDragForFrame() },
+            onBeforeRenderFrame = {
+                pointerEngine.flushPendingSculptForFrame()
+                pointerEngine.flushPendingGizmoDragForFrame()
+            },
             onFilamentUnavailable = { filamentFailed = true },
             modifier = Modifier.fillMaxSize().then(viewportTouchModifier)
         )

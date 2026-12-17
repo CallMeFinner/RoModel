@@ -92,6 +92,7 @@ import kotlin.math.sqrt
 
 private const val FILAMENT_TAG = "RoModelFilament"
 private const val MATERIAL_REBUILD_DEBOUNCE_MS = 90L
+private const val GEOMETRY_REBUILD_MIN_INTERVAL_MS = 48L
 private const val REBUILD_RETRY_MS = 500L
 private const val FILAMENT_DEG_TO_RAD = (PI / 180.0).toFloat()
 private const val FILAMENT_FPS_INTERVAL_NS = 650_000_000L
@@ -161,6 +162,20 @@ private class RenderedOverlaySnapshotHolder {
     }
 }
 
+private class SelectedOutlineCacheHolder {
+    private var cache: SelectedOutlineCache? = null
+
+    fun cacheFor(mesh: MeshData): SelectedOutlineCache {
+        val current = cache
+        if (current != null && current.vertices === mesh.vertices && current.indices === mesh.indices) {
+            return current
+        }
+        val built = buildSelectedOutlineCache(mesh)
+        cache = built
+        return built
+    }
+}
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun FilamentViewportHost(
@@ -197,13 +212,7 @@ fun FilamentViewportHost(
     val currentOnBeforeRenderFrame by rememberUpdatedState(onBeforeRenderFrame)
     val currentOnFilamentUnavailable by rememberUpdatedState(onFilamentUnavailable)
 
-    val selectedNode = remember(scene, selectedNodeId) {
-        selectedNodeId?.let { scene.findNode(it) }
-    }
-    val selectedOutlineCache = remember(selectedNodeId, selectedNode?.mesh?.vertices, selectedNode?.mesh?.indices) {
-        selectedNode?.mesh?.let { buildSelectedOutlineCache(it) }
-    }
-    val currentSelectedOutlineCache by rememberUpdatedState(selectedOutlineCache)
+    val outlineCacheHolder = remember { SelectedOutlineCacheHolder() }
 
     var overlayFrameTick by remember { mutableLongStateOf(0L) }
     val overlaySnapshotHolder = remember(settings.renderEngine) { RenderedOverlaySnapshotHolder() }
@@ -453,9 +462,10 @@ fun FilamentViewportHost(
                     )
                 }
 
+                val presentedScene = session.syncSceneIfNeeded(activeScene, currentShowGrid)
                 val publishedSnapshot = overlaySnapshotHolder.snapshot
                 val pendingOverlaySnapshot = if (!cameraChanged && publishedSnapshot != null &&
-                    publishedSnapshot.scene === activeScene &&
+                    publishedSnapshot.scene === presentedScene &&
                     publishedSnapshot.selectedNodeId == currentSelectedNodeId &&
                     publishedSnapshot.shadingMode == activeShadingMode &&
                     publishedSnapshot.gizmoTool == currentGizmoTool &&
@@ -471,7 +481,7 @@ fun FilamentViewportHost(
                     publishedSnapshot
                 } else {
                     RenderedOverlaySnapshot(
-                        scene = activeScene,
+                        scene = presentedScene,
                         selectedNodeId = currentSelectedNodeId,
                         shadingMode = activeShadingMode,
                         gizmoTool = currentGizmoTool,
@@ -493,7 +503,6 @@ fun FilamentViewportHost(
                 }
 
 
-                session.syncSceneIfNeeded(activeScene, currentShowGrid)
                 session.syncLightsAndEnvironmentIfNeeded(activeScene, activeShadingMode, activeSettings.shadowMapSize)
                 session.syncPostProcessIfNeeded(activeScene.postProcess, activeShadingMode, activeSettings)
 
@@ -615,7 +624,7 @@ fun FilamentViewportHost(
                 if (selNode != null && selNode.visible) {
                     val outlineColor = Color(overlayOutlineColorHex)
                     val strokePx = (2.4f * overlayOutlineThickness).coerceIn(1.2f, 6.0f)
-                    val cache = currentSelectedOutlineCache?.takeIf { it.vertices === selNode.mesh?.vertices && it.indices === selNode.mesh?.indices }
+                    val cache = selNode.mesh?.let { outlineCacheHolder.cacheFor(it) }
                     drawSelectedOutlineOverlay(
                         scene = overlayScene,
                         node = selNode,
@@ -733,6 +742,15 @@ private class FilamentSession private constructor(
     private var pendingMaterialScene: StudioScene? = null
     private var pendingMaterialShowGrid: Boolean = true
     private var pendingMaterialSinceMs: Long = 0L
+    private var pendingGeometryScene: StudioScene? = null
+    private var pendingGeometryShowGrid: Boolean = true
+    private var presentedScene: StudioScene? = null
+    private var lastMaterialSignature: Int = 0
+    private var lastRebuildFinishedMs: Long = 0L
+    private var lastRebuildDurationMs: Long = 0L
+    private var mergedCacheScene: StudioScene? = null
+    private var mergedCachePresented: StudioScene? = null
+    private var mergedCacheResult: StudioScene? = null
     private var lastRebuildAttemptMs: Long = 0L
     private var lastFailedSignature: Int = Int.MIN_VALUE
     private val meshGeometryHashCache = java.util.IdentityHashMap<com.logosforgestudios.romodel.engine.scene.MeshData, Int>()
@@ -802,45 +820,114 @@ private class FilamentSession private constructor(
         }
     }
 
-    fun syncSceneIfNeeded(scene: StudioScene, showGrid: Boolean) {
-        if (destroyed) return
+    fun syncSceneIfNeeded(scene: StudioScene, showGrid: Boolean): StudioScene {
+        if (destroyed) return presentedScene ?: scene
         val nowMs = android.os.SystemClock.uptimeMillis()
-        val pending = pendingMaterialScene
-        if (pending != null && scene === lastCheckedScene && showGrid == lastCheckedShowGrid) {
-            if (nowMs - pendingMaterialSinceMs < MATERIAL_REBUILD_DEBOUNCE_MS) return
-            rebuildSceneAsset(pending, pendingMaterialShowGrid, nowMs)
-            return
+        val pendingMaterial = pendingMaterialScene
+        if (pendingMaterial != null && scene === lastCheckedScene && showGrid == lastCheckedShowGrid) {
+            if (nowMs - pendingMaterialSinceMs < MATERIAL_REBUILD_DEBOUNCE_MS) {
+                applyShadowFlags(scene)
+                syncTransformsIfNeeded(scene)
+                return mergedPresentedScene(scene)
+            }
+            rebuildSceneAsset(pendingMaterial, pendingMaterialShowGrid, nowMs)
+            return mergedPresentedScene(scene)
         }
-        if (scene === lastCheckedScene && showGrid == lastCheckedShowGrid && currentAsset != null && pending == null) {
-            if (lastFailedSignature == Int.MIN_VALUE) return
-            if (nowMs - lastRebuildAttemptMs < REBUILD_RETRY_MS) return
+        val pendingGeometry = pendingGeometryScene
+        if (pendingGeometry != null && scene === lastCheckedScene && showGrid == lastCheckedShowGrid) {
+            if (nowMs - lastRebuildFinishedMs < geometryRebuildIntervalMs()) {
+                applyShadowFlags(scene)
+                syncTransformsIfNeeded(scene)
+                return mergedPresentedScene(scene)
+            }
+            rebuildSceneAsset(pendingGeometry, pendingGeometryShowGrid, nowMs)
+            return mergedPresentedScene(scene)
+        }
+        if (scene === lastCheckedScene && showGrid == lastCheckedShowGrid && currentAsset != null &&
+            pendingMaterial == null && pendingGeometry == null
+        ) {
+            if (lastFailedSignature == Int.MIN_VALUE) return mergedPresentedScene(scene)
+            if (nowMs - lastRebuildAttemptMs < REBUILD_RETRY_MS) return mergedPresentedScene(scene)
             rebuildSceneAsset(scene, showGrid, nowMs)
-            return
+            return mergedPresentedScene(scene)
         }
         lastCheckedScene = scene
         lastCheckedShowGrid = showGrid
         val structSig = computeStructureSignature(scene, showGrid)
         val geometrySig = computeGeometrySignature(scene, showGrid)
+        val materialSig = computeMaterialSignature(scene)
         if (structSig == lastStructureSignature && currentAsset != null) {
             pendingMaterialScene = null
+            pendingGeometryScene = null
             applyShadowFlags(scene)
             syncTransformsIfNeeded(scene)
-            return
+            presentedScene = scene
+            return scene
         }
         val materialOnly = currentAsset != null && geometrySig == lastGeometrySignature
         if (materialOnly && nowMs - lastRebuildAttemptMs < MATERIAL_REBUILD_DEBOUNCE_MS) {
             if (pendingMaterialScene == null) pendingMaterialSinceMs = nowMs
             pendingMaterialScene = scene
             pendingMaterialShowGrid = showGrid
-            return
+            applyShadowFlags(scene)
+            syncTransformsIfNeeded(scene)
+            return mergedPresentedScene(scene)
         }
         if (materialOnly && pendingMaterialScene != null && nowMs - pendingMaterialSinceMs < MATERIAL_REBUILD_DEBOUNCE_MS) {
             pendingMaterialScene = scene
             pendingMaterialShowGrid = showGrid
-            return
+            applyShadowFlags(scene)
+            syncTransformsIfNeeded(scene)
+            return mergedPresentedScene(scene)
+        }
+        val presented = presentedScene
+        val geometryOnly = currentAsset != null && presented != null &&
+            materialSig == lastMaterialSignature &&
+            geometrySig != lastGeometrySignature &&
+            presented.nodes.map { it.id } == scene.nodes.map { it.id }
+        if (geometryOnly && lastRebuildFinishedMs > 0L &&
+            nowMs - lastRebuildFinishedMs < geometryRebuildIntervalMs()
+        ) {
+            pendingGeometryScene = scene
+            pendingGeometryShowGrid = showGrid
+            applyShadowFlags(scene)
+            syncTransformsIfNeeded(scene)
+            return mergedPresentedScene(scene)
         }
         pendingMaterialScene = null
-        rebuildSceneAsset(scene, showGrid, nowMs, structSig, geometrySig)
+        pendingGeometryScene = null
+        rebuildSceneAsset(scene, showGrid, nowMs, structSig, geometrySig, materialSig)
+        return mergedPresentedScene(scene)
+    }
+
+    private fun mergedPresentedScene(scene: StudioScene): StudioScene {
+        val presented = presentedScene ?: return scene
+        if (presented === scene) return scene
+        val cached = mergedCacheResult
+        if (cached != null && mergedCacheScene === scene && mergedCachePresented === presented) {
+            return cached
+        }
+        val presentedById = presented.nodes.associateBy { it.id }
+        val merged = scene.copy(
+            nodes = scene.nodes.map { node ->
+                val presentedNode = presentedById[node.id]
+                if (presentedNode == null) {
+                    node
+                } else {
+                    presentedNode.copy(
+                        name = node.name,
+                        parentId = node.parentId,
+                        transform = node.transform,
+                        visible = node.visible,
+                        locked = node.locked
+                    )
+                }
+            }
+        )
+        mergedCacheScene = scene
+        mergedCachePresented = presented
+        mergedCacheResult = merged
+        return merged
     }
 
     private fun rebuildSceneAsset(
@@ -848,11 +935,13 @@ private class FilamentSession private constructor(
         showGrid: Boolean,
         nowMs: Long,
         structSig: Int = computeStructureSignature(scene, showGrid),
-        geometrySig: Int = computeGeometrySignature(scene, showGrid)
-    ) {
-        if (structSig == lastFailedSignature && nowMs - lastRebuildAttemptMs < REBUILD_RETRY_MS) return
+        geometrySig: Int = computeGeometrySignature(scene, showGrid),
+        materialSig: Int = computeMaterialSignature(scene)
+    ): Boolean {
+        if (structSig == lastFailedSignature && nowMs - lastRebuildAttemptMs < REBUILD_RETRY_MS) return false
         lastRebuildAttemptMs = nowMs
         pendingMaterialScene = null
+        pendingGeometryScene = null
         var newAsset: FilamentAsset? = null
         val result = runCatching {
             val glbBytes = ModelExchange.exportGlbToBytes(
@@ -909,6 +998,8 @@ private class FilamentSession private constructor(
             lastShadowFlagSignature = computeShadowFlagSignature(scene)
             lastStructureSignature = structSig
             lastGeometrySignature = geometrySig
+            lastMaterialSignature = materialSig
+            presentedScene = scene
             lastTransformSignature = computeTransformSignature(scene)
             lastFailedSignature = Int.MIN_VALUE
         }
@@ -920,7 +1011,13 @@ private class FilamentSession private constructor(
             }
             Log.w(FILAMENT_TAG, "Scene rebuild failed, keeping last good scene: ${err.message}")
         }
+        lastRebuildFinishedMs = android.os.SystemClock.uptimeMillis()
+        lastRebuildDurationMs = lastRebuildFinishedMs - nowMs
+        return result.isSuccess
     }
+
+    private fun geometryRebuildIntervalMs(): Long =
+        maxOf(GEOMETRY_REBUILD_MIN_INTERVAL_MS, minOf(lastRebuildDurationMs, 120L))
 
     private fun computeShadowFlagSignature(scene: StudioScene): Int {
         var h = 23
@@ -1662,7 +1759,11 @@ private class FilamentSession private constructor(
     }
 
     private fun computeStructureSignature(scene: StudioScene, showGrid: Boolean): Int {
-        var h = computeGeometrySignature(scene, showGrid)
+        return computeGeometrySignature(scene, showGrid) * 31 + computeMaterialSignature(scene)
+    }
+
+    private fun computeMaterialSignature(scene: StudioScene): Int {
+        var h = 17
         for (node in scene.nodes) {
             if (!node.visible || node.type != NodeType.MESH) continue
             val material = node.material

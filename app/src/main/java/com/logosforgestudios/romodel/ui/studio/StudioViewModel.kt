@@ -1568,66 +1568,71 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(scalpSelectedFaces = emptySet(), scalpSelectionNodeId = null) }
     }
 
-    fun applySculptAt(worldHit: Vec3) {
+    fun applySculptAt(worldHit: Vec3): StudioScene? = applySculptBatch(listOf(worldHit))
+
+    fun applySculptBatch(worldHits: List<Vec3>): StudioScene? {
+        if (worldHits.isEmpty()) return null
         val state = _uiState.value
         if (state.interactionMode == InteractionMode.SCALP) {
-            applyScalpPaintAt(worldHit)
-            return
+            for (worldHit in worldHits) applyScalpPaintAt(worldHit)
+            return _uiState.value.scene
         }
         val target = state.selectedNodeId?.let { state.scene.findNode(it) }
             ?.takeIf { it.type == NodeType.MESH && it.mesh != null }
             ?: state.scene.nodes.firstOrNull { it.visible && !it.locked && it.type == NodeType.MESH && it.mesh != null }
-            ?: return
-        if (target.locked) return
+            ?: return null
+        if (target.locked) return null
         val selectedId = target.id
-        val mesh = target.mesh ?: return
+        val mesh = target.mesh ?: return null
 
         if (state.selectedNodeId != selectedId) {
             _uiState.update { it.copy(selectedNodeId = selectedId, postProcessSelected = false) }
         }
 
         val worldToLocal = state.scene.getWorldMatrix(selectedId).inverse()
-        val rawLocalHit = worldToLocal.transformPoint(worldHit)
-        val previousHit = lastSculptLocalHit
-        val localHit = if (state.sculptStabilize) {
-            SculptTools.stabilizedHit(previousHit, rawLocalHit, 0.45f)
-        } else {
-            rawLocalHit
+        val symmetryCenter = SculptTools.boundsCenter(mesh)
+        var sculpted = mesh
+        var previousHit = lastSculptLocalHit
+        for (worldHit in worldHits) {
+            val rawLocalHit = worldToLocal.transformPoint(worldHit)
+            val localHit = if (state.sculptStabilize) {
+                SculptTools.stabilizedHit(previousHit, rawLocalHit, 0.45f)
+            } else {
+                rawLocalHit
+            }
+            val dabs = SculptTools.dabPositions(
+                from = previousHit,
+                to = localHit,
+                radius = state.sculptRadius,
+                maxDabs = SculptTools.maxDabsForVertexCount(mesh.vertexCount)
+            )
+            var dabFrom = previousHit
+            for (dab in dabs) {
+                val dabDelta = dabFrom?.let { prev -> dab - prev } ?: Vec3.ZERO
+                sculpted = MeshOperations.applySculptStroke(
+                    mesh = sculpted,
+                    localHit = dab,
+                    brush = state.sculptBrush,
+                    radius = state.sculptRadius,
+                    strength = SculptTools.dabStrength(state.sculptStrength, dabs.size, state.sculptBrush),
+                    invert = state.sculptInvert,
+                    symmetryX = state.sculptSymmetryX,
+                    symmetryY = state.sculptSymmetryY,
+                    symmetryZ = state.sculptSymmetryZ,
+                    falloff = state.sculptFalloff,
+                    dragDelta = dabDelta,
+                    symmetryCenter = symmetryCenter
+                )
+                dabFrom = dab
+            }
+            previousHit = localHit
         }
-        lastSculptLocalHit = localHit
+        lastSculptLocalHit = previousHit
 
         val shouldPushUndo = !sculptStrokeUndoCaptured
         sculptStrokeUndoCaptured = true
 
-        val symmetryCenter = SculptTools.boundsCenter(mesh)
-        val dabs = SculptTools.dabPositions(
-            from = previousHit,
-            to = localHit,
-            radius = state.sculptRadius,
-            maxDabs = SculptTools.maxDabsForVertexCount(mesh.vertexCount)
-        )
-        var sculpted = mesh
-        var dabFrom = previousHit
-        for (dab in dabs) {
-            val dabDelta = dabFrom?.let { prev -> dab - prev } ?: Vec3.ZERO
-            sculpted = MeshOperations.applySculptStroke(
-                mesh = sculpted,
-                localHit = dab,
-                brush = state.sculptBrush,
-                radius = state.sculptRadius,
-                strength = SculptTools.dabStrength(state.sculptStrength, dabs.size, state.sculptBrush),
-                invert = state.sculptInvert,
-                symmetryX = state.sculptSymmetryX,
-                symmetryY = state.sculptSymmetryY,
-                symmetryZ = state.sculptSymmetryZ,
-                falloff = state.sculptFalloff,
-                dragDelta = dabDelta,
-                symmetryCenter = symmetryCenter
-            )
-            dabFrom = dab
-        }
-
-        mutateScene(undoLabel = if (shouldPushUndo) "Sculpt ${state.sculptBrush.name}" else null) { scene ->
+        return mutateScene(undoLabel = if (shouldPushUndo) "Sculpt ${state.sculptBrush.name}" else null) { scene ->
             val updatedNodes = scene.nodes.map { node ->
                 if (node.id == selectedId) node.copy(mesh = sculpted) else node
             }

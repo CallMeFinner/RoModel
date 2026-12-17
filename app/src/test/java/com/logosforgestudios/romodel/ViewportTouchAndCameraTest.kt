@@ -24,6 +24,8 @@ class ViewportTouchAndCameraTest {
         var lastOrbitDy = 0f
         var lastZoomScale = 1f
         var sculptStrokeCalls = 0
+        var sculptBatchCalls = 0
+        val sculptHits = ArrayList<Vec3>()
         var sculptStrokeEndCalls = 0
         var gizmoDragCalls = 0
         var gizmoDragDeltaSum = 0f
@@ -34,7 +36,8 @@ class ViewportTouchAndCameraTest {
         var meshHitResult: Vec3? = Vec3(0f, 1f, 0f)
         var pickedAxis: Int = -1
 
-        override fun pickMeshHit(nodeId: String, x: Float, y: Float): Vec3? = meshHitResult
+        override fun pickMeshHit(nodeId: String, x: Float, y: Float): Vec3? =
+            meshHitResult?.let { Vec3(x, it.y, it.z) }
         override fun pickGizmoAxisAt(x: Float, y: Float): Int = pickedAxis
         override fun setActiveGizmoAxis(axis: Int) = Unit
         override fun computeAxisDragDelta(axis: Int, dx: Float, dy: Float): Float = dx * 0.01f
@@ -68,6 +71,12 @@ class ViewportTouchAndCameraTest {
         }
         override fun onSculptStroke(nodeId: String, worldHitPos: Vec3) {
             sculptStrokeCalls++
+            sculptHits.add(worldHitPos)
+        }
+        override fun onSculptStrokeBatch(nodeId: String, worldHits: List<Vec3>) {
+            sculptBatchCalls++
+            sculptStrokeCalls += worldHits.size
+            sculptHits.addAll(worldHits)
         }
         override fun onSculptStrokeEnd() {
             sculptStrokeEndCalls++
@@ -216,7 +225,7 @@ class ViewportTouchAndCameraTest {
             eventTimeMs = 100L
         )
         assertEquals(ViewportPointerEngine.GestureMode.SCULPT, engine.mode)
-        assertEquals(1, actions.sculptStrokeCalls)
+        assertEquals(0, actions.sculptStrokeCalls)
         assertEquals(0, actions.sculptStrokeEndCalls)
 
         engine.processEvent(
@@ -227,12 +236,14 @@ class ViewportTouchAndCameraTest {
             eventTimeMs = 120L
         )
         assertEquals(ViewportPointerEngine.GestureMode.TWO_FINGER_NAV, engine.mode)
+        assertEquals(1, actions.sculptBatchCalls)
+        assertEquals(1, actions.sculptStrokeCalls)
         assertEquals(1, actions.sculptStrokeEndCalls)
     }
 
 
     @Test
-    fun scalpStrokeMovesCoalesceAndRemainderFlushesOnRelease() {
+    fun scalpStrokeMovesCoalesceUntilFrameFlushAndRemainderFlushesOnRelease() {
         val actions = FakeViewportActions().apply {
             currentInteractionMode = InteractionMode.SCALP
             currentSelectedNodeId = "mesh-1"
@@ -242,7 +253,7 @@ class ViewportTouchAndCameraTest {
             listOf(ViewportPointerSample(1L, 400f, 400f, pressed = true, changedToDown = true, isConsumed = false)),
             eventTimeMs = 100L
         )
-        assertEquals(1, actions.sculptStrokeCalls)
+        assertEquals(0, actions.sculptStrokeCalls)
         engine.processEvent(
             listOf(ViewportPointerSample(1L, 410f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
             eventTimeMs = 104L
@@ -251,22 +262,29 @@ class ViewportTouchAndCameraTest {
             listOf(ViewportPointerSample(1L, 420f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
             eventTimeMs = 108L
         )
-        assertEquals(1, actions.sculptStrokeCalls)
+        assertEquals(0, actions.sculptStrokeCalls)
+        engine.flushPendingSculptForFrame()
+        assertEquals(1, actions.sculptBatchCalls)
+        assertEquals(3, actions.sculptStrokeCalls)
+        assertEquals(listOf(400f, 410f, 420f), actions.sculptHits.map { it.x })
+        engine.flushPendingSculptForFrame()
+        assertEquals(1, actions.sculptBatchCalls)
         engine.processEvent(
             listOf(ViewportPointerSample(1L, 430f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
             eventTimeMs = 120L
         )
-        assertEquals(2, actions.sculptStrokeCalls)
+        assertEquals(3, actions.sculptStrokeCalls)
         engine.processEvent(
             listOf(ViewportPointerSample(1L, 440f, 400f, pressed = true, changedToDown = false, isConsumed = false)),
             eventTimeMs = 124L
         )
-        assertEquals(2, actions.sculptStrokeCalls)
+        assertEquals(3, actions.sculptStrokeCalls)
         engine.processEvent(
             listOf(ViewportPointerSample(1L, 440f, 400f, pressed = false, changedToDown = false, isConsumed = false)),
             eventTimeMs = 130L
         )
-        assertEquals(3, actions.sculptStrokeCalls)
+        assertEquals(2, actions.sculptBatchCalls)
+        assertEquals(5, actions.sculptStrokeCalls)
         assertEquals(1, actions.sculptStrokeEndCalls)
     }
 
