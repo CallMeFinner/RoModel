@@ -106,6 +106,76 @@ class ProjectStorageAndUndoTest {
     }
 
     @Test
+    fun emptyObjectAndFutureSchemaFilesReturnCorruptResult() {
+        val dir = Files.createTempDirectory("romodel_invalid_scene_test").toFile()
+        try {
+            val emptyFile = File(dir, "empty.romodel")
+            ProjectStorage.writeTextAtomically(emptyFile, "{}")
+            assertTrue(ProjectStorage.loadProjectFromFile(emptyFile, "empty") is ProjectLoadResult.Corrupt)
+
+            val futureFile = File(dir, "future.romodel")
+            ProjectStorage.writeTextAtomically(
+                futureFile,
+                "{\"format\":\"romodel_scene\",\"schemaVersion\":99," +
+                    "\"metadata\":{\"id\":\"future\",\"schemaVersion\":99},\"nodes\":[]}"
+            )
+            assertTrue(ProjectStorage.loadProjectFromFile(futureFile, "future") is ProjectLoadResult.Corrupt)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deserializeRejectsMissingOrInvalidSceneEnvelope() {
+        assertDeserializeFails("{}")
+        assertDeserializeFails(
+            "{\"format\":\"other_scene\",\"schemaVersion\":2," +
+                "\"metadata\":{\"schemaVersion\":2},\"nodes\":[]}"
+        )
+        assertDeserializeFails(
+            "{\"format\":\"romodel_scene\",\"schemaVersion\":2," +
+                "\"metadata\":{\"schemaVersion\":2}}"
+        )
+        assertDeserializeFails(
+            "{\"format\":\"romodel_scene\",\"schemaVersion\":2,\"nodes\":[]}"
+        )
+        assertDeserializeFails(
+            "{\"format\":\"romodel_scene\",\"metadata\":{\"schemaVersion\":99},\"nodes\":[]}"
+        )
+        assertDeserializeFails(
+            "{\"format\":\"romodel_scene\",\"schemaVersion\":\"2\"," +
+                "\"metadata\":{\"schemaVersion\":2},\"nodes\":[]}"
+        )
+        assertDeserializeFails(
+            "{\"format\":\"romodel_scene\",\"schemaVersion\":0," +
+                "\"metadata\":{\"schemaVersion\":0},\"nodes\":[]}"
+        )
+    }
+
+    @Test
+    fun deserializeAcceptsLegacyFormatAndBlankNodeList() {
+        val scene = StudioScene(
+            metadata = ProjectMetadata(id = "legacy_format", name = "Legacy Format"),
+            nodes = emptyList()
+        )
+        val legacyJson = ProjectStorage.serializeSceneToJson(scene)
+            .replace("\"romodel_scene\"", "\"rublend_scene\"")
+        val restored = ProjectStorage.deserializeSceneFromJson(legacyJson, fallbackId = "legacy_format")
+        assertEquals("Legacy Format", restored.metadata.name)
+        assertEquals(0, restored.nodes.size)
+    }
+
+    private fun assertDeserializeFails(json: String) {
+        var failed = false
+        try {
+            ProjectStorage.deserializeSceneFromJson(json, fallbackId = "invalid")
+        } catch (_: IllegalArgumentException) {
+            failed = true
+        }
+        assertTrue("expected deserialize to reject: $json", failed)
+    }
+
+    @Test
     fun sanitizeIdBlocksPathTraversal() {
         val sanitized = ProjectStorage.sanitizeId("../../etc/passwd")
         assertFalse(sanitized.contains(".."))

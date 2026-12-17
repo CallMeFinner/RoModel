@@ -81,6 +81,8 @@ object ProjectStorage {
     private const val PREFS_NAME = "romodel_studio_settings"
     private const val CURRENT_SCHEMA_VERSION = 2
     private const val MR_SCALAR_MIGRATION_SCHEMA_VERSION = 2
+    private const val SCENE_FORMAT = "romodel_scene"
+    private const val LEGACY_SCENE_FORMAT = "rublend_scene"
 
     fun workspaceRoot(context: Context): File = File(context.filesDir, WORKSPACE_DIR_NAME)
 
@@ -863,7 +865,7 @@ object ProjectStorage {
 
 
     private fun serializeScene(scene: StudioScene): JSONObject = JSONObject().apply {
-        put("format", "romodel_scene")
+        put("format", SCENE_FORMAT)
         put("schemaVersion", scene.metadata.schemaVersion)
         put("metadata", serializeMetadata(scene.metadata))
         put("activeClipId", scene.activeClipId ?: JSONObject.NULL)
@@ -888,40 +890,48 @@ object ProjectStorage {
     }
 
     private fun deserializeScene(root: JSONObject, fallbackId: String): StudioScene {
-        val loadedMetadata = root.optJSONObject("metadata")
-            ?.let { deserializeMetadata(it, fallbackId) }
-            ?: ProjectMetadata(id = fallbackId)
-        val sourceSchemaVersion = when {
-            root.has("schemaVersion") -> root.optInt("schemaVersion", loadedMetadata.schemaVersion)
-            root.optJSONObject("metadata")?.has("schemaVersion") == true -> loadedMetadata.schemaVersion
-            else -> 1
+        val format = root.optString("format", "")
+        require(format == SCENE_FORMAT || format == LEGACY_SCENE_FORMAT) {
+            "Unsupported scene format: ${format.ifBlank { "missing" }}"
         }
+        val metadataObj = root.optJSONObject("metadata")
+            ?: throw IllegalArgumentException("Corrupt scene: missing metadata")
+        val nodesArr = root.optJSONArray("nodes")
+            ?: throw IllegalArgumentException("Corrupt scene: missing nodes")
+        val sourceSchemaVersion = validatedSchemaVersion(root, metadataObj)
+        val loadedMetadata = deserializeMetadata(metadataObj, fallbackId)
         val migrateMrScalars = sourceSchemaVersion < MR_SCALAR_MIGRATION_SCHEMA_VERSION
         val metadata = loadedMetadata.copy(schemaVersion = CURRENT_SCHEMA_VERSION)
 
         val nodes = ArrayList<SceneNode>()
-        val nodesArr = root.optJSONArray("nodes")
-        if (nodesArr != null) {
-            for (i in 0 until nodesArr.length()) {
-                val obj = nodesArr.optJSONObject(i) ?: continue
-                nodes.add(deserializeNode(obj, migrateMrScalars))
-            }
+        for (i in 0 until nodesArr.length()) {
+            val obj = nodesArr.optJSONObject(i)
+                ?: throw IllegalArgumentException("Corrupt scene: node $i is not an object")
+            nodes.add(deserializeNode(obj, migrateMrScalars))
         }
 
         val clips = ArrayList<AnimationClip>()
         val clipsArr = root.optJSONArray("clips")
+        if (root.has("clips") && clipsArr == null) {
+            throw IllegalArgumentException("Corrupt scene: clips is not an array")
+        }
         if (clipsArr != null) {
             for (i in 0 until clipsArr.length()) {
-                val obj = clipsArr.optJSONObject(i) ?: continue
+                val obj = clipsArr.optJSONObject(i)
+                    ?: throw IllegalArgumentException("Corrupt scene: clip $i is not an object")
                 clips.add(deserializeClip(obj))
             }
         }
 
         val vfxEmitters = ArrayList<VfxEmitterRecord>()
         val vfxArr = root.optJSONArray("vfxEmitters")
+        if (root.has("vfxEmitters") && vfxArr == null) {
+            throw IllegalArgumentException("Corrupt scene: vfxEmitters is not an array")
+        }
         if (vfxArr != null) {
             for (i in 0 until vfxArr.length()) {
-                val obj = vfxArr.optJSONObject(i) ?: continue
+                val obj = vfxArr.optJSONObject(i)
+                    ?: throw IllegalArgumentException("Corrupt scene: vfx emitter $i is not an object")
                 vfxEmitters.add(deserializeVfxEmitter(obj))
             }
         }
@@ -941,6 +951,22 @@ object ProjectStorage {
             postProcess = postProcess,
             vfxEmitters = vfxEmitters
         )
+    }
+
+    private fun validatedSchemaVersion(root: JSONObject, metadataObj: JSONObject): Int {
+        val versions = ArrayList<Int>()
+        for (obj in listOf(root, metadataObj)) {
+            if (!obj.has("schemaVersion") || obj.isNull("schemaVersion")) continue
+            val raw = obj.opt("schemaVersion")
+            val numeric = (raw as? Number)?.toDouble()
+                ?: throw IllegalArgumentException("Corrupt scene: schemaVersion is not an integer")
+            require(numeric % 1.0 == 0.0 && numeric >= 1.0 && numeric <= CURRENT_SCHEMA_VERSION.toDouble()) {
+                "Unsupported scene schemaVersion: $raw (this app supports up to $CURRENT_SCHEMA_VERSION)"
+            }
+            versions.add(numeric.toInt())
+        }
+        return versions.maxOrNull()
+            ?: throw IllegalArgumentException("Corrupt scene: missing schemaVersion")
     }
 
     private fun serializeVfxEmitter(e: VfxEmitterRecord): JSONObject = JSONObject().apply {

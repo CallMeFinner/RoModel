@@ -2060,6 +2060,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             state.copy(
                 gizmoSensitivity = settings.gizmoSensitivity.coerceIn(0.2f, 3.0f),
+                showGrid = settings.showGrid,
                 snapToGrid = settings.snapToGrid,
                 gridStep = settings.gridStep.coerceIn(0.05f, 10.0f),
                 angleSnapDeg = settings.angleSnapDeg.coerceIn(1.0f, 90.0f),

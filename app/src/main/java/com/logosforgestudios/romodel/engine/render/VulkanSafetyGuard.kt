@@ -18,6 +18,7 @@ object VulkanSafetyGuard {
 
     private const val VULKAN_VERSION_1_1 = 0x00401000
     const val BLACKLIST_CRASH_THRESHOLD = 2
+    const val HEALTHY_FRAME_COUNT = 90
 
     private val KNOWN_UNSTABLE_HARDWARE = listOf(
         "mt65", "mt67", "powervr", "rogue", "mali-t", "mali-4"
@@ -25,6 +26,9 @@ object VulkanSafetyGuard {
 
     fun shouldBlacklistForCrashCount(consecutiveCrashes: Int): Boolean =
         consecutiveCrashes >= BLACKLIST_CRASH_THRESHOLD
+
+    fun shouldBlacklistForSwapChainFailure(presentedFrames: Int): Boolean =
+        presentedFrames < HEALTHY_FRAME_COUNT
 
     fun shouldAllowVulkan(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

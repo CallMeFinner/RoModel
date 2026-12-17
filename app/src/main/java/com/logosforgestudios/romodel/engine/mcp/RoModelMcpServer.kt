@@ -60,6 +60,16 @@ class RoModelMcpServer(
         private const val SERVER_NAME = "romodel-mcp"
         private const val SERVER_VERSION = "1.3.0"
         private const val SESSION_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val ADD_OBJECT_TYPES: Set<String> = setOf(
+            "cube", "box", "uvsphere", "sphere", "icosphere", "cylinder", "cone", "torus",
+            "plane", "capsule", "pyramid", "wedge", "cornerwedge", "arch", "stairs", "pipe",
+            "gear", "hollowbox", "terrain", "pointlight", "directionallight", "spotlight",
+            "arealight", "hemispherelight", "camera", "emptygroup", "empty", "bone",
+            "r6rig", "r15rig"
+        )
+
+        fun isKnownAddObjectType(type: String): Boolean =
+            type.trim().lowercase(Locale.US) in ADD_OBJECT_TYPES
 
         fun generateSessionCode(length: Int = 6): String {
             val rng = SecureRandom()
@@ -761,18 +771,28 @@ class RoModelMcpServer(
 
             "add_object" -> {
                 val type = args.optString("type", "cube")
-                val parentId = args.optString("parentId", "").ifBlank { null }
+                if (!isKnownAddObjectType(type)) {
+                    error("Unknown object type '$type'. Valid: ${ADD_OBJECT_TYPES.sorted().joinToString()}")
+                }
+                val parentId = args.optString("parentId", "").trim().ifBlank { null }
+                if (parentId != null && viewModel.uiState.value.scene.findNode(parentId) == null) {
+                    error("Parent node not found: $parentId")
+                }
+                val existingIds = viewModel.uiState.value.scene.nodes.map { it.id }.toSet()
                 if (parentId != null) {
                     viewModel.addChildPrimitive(parentId, type)
                 } else {
                     viewModel.addPrimitive(type)
                 }
                 val newId = viewModel.uiState.value.selectedNodeId
+                    ?.takeIf { it !in existingIds }
+                    ?: error("Object of type '$type' was not created")
                 val customName = args.optString("name", "").trim()
-                if (newId != null && customName.isNotEmpty()) {
+                if (customName.isNotEmpty()) {
                     viewModel.renameNode(newId, customName)
                 }
-                if (newId != null && (args.has("position") || args.has("rotationDeg") || args.has("scale"))) {
+                if (args.has("position") || args.has("rotationDeg") || args.has("scale")) {
+                    viewModel.selectNode(newId)
                     viewModel.updateTransform(
                         pos = parseVec3(args.optJSONArray("position")),
                         rotDeg = parseVec3(args.optJSONArray("rotationDeg")),
@@ -780,12 +800,13 @@ class RoModelMcpServer(
                         pushUndo = false
                     )
                 }
-                val created = newId?.let { viewModel.uiState.value.scene.findNode(it) }
+                val created = viewModel.uiState.value.scene.findNode(newId)
+                    ?: error("Object of type '$type' was not created")
                 JSONObject().apply {
-                    put("ok", created != null)
-                    put("nodeId", created?.id ?: JSONObject.NULL)
-                    put("name", created?.name ?: type)
-                    put("type", created?.type?.name ?: "UNKNOWN")
+                    put("ok", true)
+                    put("nodeId", created.id)
+                    put("name", created.name)
+                    put("type", created.type.name)
                 }.toString()
             }
 
@@ -806,7 +827,11 @@ class RoModelMcpServer(
             "add_vfx" -> {
                 val preset = args.optString("preset", "fire")
                 val pos = parseVec3(args.optJSONArray("position"))
-                val attachId = if (args.has("nodeId") || args.has("name")) resolveNodeId(args) else null
+                val attachId = if (args.has("nodeId") || args.has("name")) {
+                    resolveExplicitNodeId(args) ?: error("Node not found (pass a valid nodeId or name)")
+                } else {
+                    null
+                }
                 val emitterId = viewModel.addVfxPreset(
                     presetName = preset,
                     position = pos,
@@ -865,13 +890,13 @@ class RoModelMcpServer(
             }
 
             "select_node" -> {
-                val nodeId = resolveNodeId(args) ?: error("Node not found")
+                val nodeId = resolveExplicitNodeId(args) ?: error("Node not found")
                 viewModel.selectNode(nodeId)
                 JSONObject().put("ok", true).put("selectedNodeId", nodeId).toString()
             }
 
             "transform_node" -> {
-                val nodeId = resolveNodeId(args) ?: error("Node not found (pass nodeId or name)")
+                val nodeId = resolveExplicitNodeId(args) ?: error("Node not found (pass nodeId or name)")
                 viewModel.selectNode(nodeId)
                 viewModel.updateTransform(
                     pos = parseVec3(args.optJSONArray("position")),
@@ -956,7 +981,7 @@ class RoModelMcpServer(
             }
 
             "set_light" -> {
-                val nodeId = resolveNodeId(args) ?: error("Light node not found")
+                val nodeId = resolveExplicitNodeId(args) ?: error("Light node not found")
                 val node = viewModel.uiState.value.scene.findNode(nodeId)
                 if (node?.type != NodeType.LIGHT) error("Target node is not a LIGHT")
                 viewModel.selectNode(nodeId)
@@ -980,7 +1005,7 @@ class RoModelMcpServer(
             }
 
             "run_mesh_op" -> {
-                val nodeId = resolveNodeId(args) ?: error("Mesh node not found")
+                val nodeId = resolveExplicitNodeId(args) ?: error("Mesh node not found")
                 val op = args.optString("operation", "")
                 if (op.isBlank()) error("Missing 'operation'")
                 viewModel.selectNode(nodeId)
@@ -995,13 +1020,13 @@ class RoModelMcpServer(
             }
 
             "duplicate_node" -> {
-                val nodeId = resolveNodeId(args) ?: error("Node not found")
+                val nodeId = resolveExplicitNodeId(args) ?: error("Node not found")
                 viewModel.duplicateNode(nodeId)
                 JSONObject().put("ok", true).put("newNodeId", viewModel.uiState.value.selectedNodeId ?: JSONObject.NULL).toString()
             }
 
             "delete_node" -> {
-                val nodeId = resolveNodeId(args) ?: error("Node not found")
+                val nodeId = resolveExplicitNodeId(args) ?: error("Node not found")
                 viewModel.deleteNode(nodeId)
                 JSONObject().put("ok", true).put("deletedNodeId", nodeId).toString()
             }
@@ -1017,7 +1042,7 @@ class RoModelMcpServer(
             }
 
             "animation_keyframe" -> {
-                val nodeId = resolveNodeId(args) ?: error("Node not found")
+                val nodeId = resolveExplicitNodeId(args) ?: error("Node not found")
                 val action = args.optString("action", "insert").lowercase(Locale.US)
                 if (args.has("frame")) {
                     viewModel.setFrame(args.optDouble("frame", 0.0).toFloat())
@@ -1083,17 +1108,6 @@ class RoModelMcpServer(
             return matches.firstOrNull()?.id
         }
         return null
-    }
-
-    private fun resolveNodeId(args: JSONObject): String? {
-        val scene = viewModel.uiState.value.scene
-        val byId = args.optString("nodeId", "").trim()
-        if (byId.isNotEmpty() && scene.findNode(byId) != null) return byId
-        val byName = args.optString("name", "").trim()
-        if (byName.isNotEmpty()) {
-            scene.nodes.firstOrNull { it.name.equals(byName, ignoreCase = true) }?.let { return it.id }
-        }
-        return viewModel.uiState.value.selectedNodeId
     }
 
     private fun parseVec3(arr: JSONArray?): Vec3? {

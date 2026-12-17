@@ -18,6 +18,24 @@ class McpAndSafetyGuardTest {
     }
 
     @Test
+    fun vulkanSwapChainFailureOnlyBlacklistsBeforeHealthyFrames() {
+        assertTrue(VulkanSafetyGuard.shouldBlacklistForSwapChainFailure(0))
+        assertTrue(VulkanSafetyGuard.shouldBlacklistForSwapChainFailure(VulkanSafetyGuard.HEALTHY_FRAME_COUNT - 1))
+        assertFalse(VulkanSafetyGuard.shouldBlacklistForSwapChainFailure(VulkanSafetyGuard.HEALTHY_FRAME_COUNT))
+        assertFalse(VulkanSafetyGuard.shouldBlacklistForSwapChainFailure(VulkanSafetyGuard.HEALTHY_FRAME_COUNT + 500))
+    }
+
+    @Test
+    fun mcpAddObjectTypeValidationRejectsUnknownTypes() {
+        assertTrue(RoModelMcpServer.isKnownAddObjectType("cube"))
+        assertTrue(RoModelMcpServer.isKnownAddObjectType(" Box "))
+        assertTrue(RoModelMcpServer.isKnownAddObjectType("emptygroup"))
+        assertTrue(RoModelMcpServer.isKnownAddObjectType("r15rig"))
+        assertFalse(RoModelMcpServer.isKnownAddObjectType("not_a_real_type"))
+        assertFalse(RoModelMcpServer.isKnownAddObjectType(""))
+    }
+
+    @Test
     fun mcpSessionCodeAndUrlNormalizationAreSafe() {
         val code = RoModelMcpServer.generateSessionCode(8)
         assertEquals(8, code.length)

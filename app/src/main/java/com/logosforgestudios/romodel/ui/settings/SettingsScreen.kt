@@ -23,6 +23,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import com.logosforgestudios.romodel.engine.io.CrashLogger
+import com.logosforgestudios.romodel.engine.render.VulkanSafetyGuard
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -546,7 +547,12 @@ private fun VideoGraphicsPane(
                     SettingsChoiceChip(
                         label = label,
                         selected = settings.renderEngine == engine,
-                        onClick = { onSettingsChanged(settings.copy(renderEngine = engine)) },
+                        onClick = {
+                            if (engine == RenderEngine.FILAMENT_VULKAN) {
+                                VulkanSafetyGuard.resetVulkanBlacklist(context)
+                            }
+                            onSettingsChanged(settings.copy(renderEngine = engine))
+                        },
                         icon = apiIcon
                     )
                 }

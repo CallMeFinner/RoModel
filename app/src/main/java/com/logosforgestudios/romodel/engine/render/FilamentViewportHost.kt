@@ -244,7 +244,7 @@ fun FilamentViewportHost(
     var overlayFrameTick by remember { mutableLongStateOf(0L) }
     var nativeOverlayActive by remember(settings.renderEngine) { mutableStateOf(false) }
     val overlaySnapshotHolder = remember(settings.renderEngine) { RenderedOverlaySnapshotHolder() }
-    var initFailed by remember { mutableStateOf(false) }
+    var initFailed by remember(settings.renderEngine) { mutableStateOf(false) }
     val arrowheadPath = remember { Path() }
 
     val session = remember(context, settings.renderEngine) {
@@ -285,7 +285,6 @@ fun FilamentViewportHost(
         var appliedSurfaceFrameRate = Float.NaN
         var appliedSurfaceTargetFps = Int.MIN_VALUE
         var isRunning = true
-        var vulkanHealthMarked = false
 
         var lastCamHash = 0
         var hasLastCamSnapshot = false
@@ -395,6 +394,11 @@ fun FilamentViewportHost(
                 }.onFailure { err ->
                     Log.e(FILAMENT_TAG, "Failed creating Filament SwapChain", err)
                     CrashLogger.recordError(context, "Failed creating Filament SwapChain", err)
+                    if (session.isVulkan &&
+                        VulkanSafetyGuard.shouldBlacklistForSwapChainFailure(session.vulkanPresentedFrames)
+                    ) {
+                        VulkanSafetyGuard.markVulkanFailed(context, err)
+                    }
                     initFailed = true
                 }
             }
@@ -655,9 +659,12 @@ fun FilamentViewportHost(
                             overlaySnapshotHolder.flush()
                         }
 
-                        if (!vulkanHealthMarked) {
-                            vulkanHealthMarked = true
-                            VulkanSafetyGuard.markVulkanHealthy(context)
+                        if (!session.vulkanHealthMarked && session.isVulkan) {
+                            session.vulkanPresentedFrames++
+                            if (session.vulkanPresentedFrames >= VulkanSafetyGuard.HEALTHY_FRAME_COUNT) {
+                                session.vulkanHealthMarked = true
+                                VulkanSafetyGuard.markVulkanHealthy(context)
+                            }
                         }
 
                         hasPresentedFrame = true
@@ -879,9 +886,12 @@ private class FilamentSession private constructor(
     val filamentCamera: Camera,
     val materialProvider: UbershaderProvider,
     val assetLoader: AssetLoader,
-    val resourceLoader: ResourceLoader
+    val resourceLoader: ResourceLoader,
+    val isVulkan: Boolean
 ) {
     var swapChain: SwapChain? = null
+    var vulkanPresentedFrames: Int = 0
+    var vulkanHealthMarked: Boolean = false
     private var currentAsset: FilamentAsset? = null
     private var nodeEntityById: Map<String, Int> = emptyMap()
     private val appliedTransformByNodeId = HashMap<String, com.logosforgestudios.romodel.engine.scene.Transform>()
@@ -967,11 +977,12 @@ private class FilamentSession private constructor(
 
     companion object {
         fun create(context: Context, renderEngine: RenderEngine): FilamentSession {
+            var isVulkan = false
             val engine = when (renderEngine) {
                 RenderEngine.FILAMENT_VULKAN -> {
                     if (VulkanSafetyGuard.shouldAllowVulkan(context)) {
                         VulkanSafetyGuard.beginVulkanInit(context)
-                        runCatching { Engine.create(Engine.Backend.VULKAN) }
+                        runCatching { Engine.create(Engine.Backend.VULKAN).also { isVulkan = true } }
                             .onFailure { err ->
                                 Log.w(FILAMENT_TAG, "Vulkan backend unavailable, falling back to OpenGL ES", err)
                                 VulkanSafetyGuard.markVulkanFailed(context, err)
@@ -1023,7 +1034,8 @@ private class FilamentSession private constructor(
                 filamentCamera = filamentCamera,
                 materialProvider = materialProvider,
                 assetLoader = assetLoader,
-                resourceLoader = resourceLoader
+                resourceLoader = resourceLoader,
+                isVulkan = isVulkan
             )
         }
     }
@@ -2218,6 +2230,9 @@ private class FilamentSession private constructor(
             swapChain?.let { engine.destroySwapChain(it) }
             swapChain = null
             engine.destroy()
+        }
+        if (isVulkan) {
+            VulkanSafetyGuard.markGracefulExit(appContext)
         }
     }
 
